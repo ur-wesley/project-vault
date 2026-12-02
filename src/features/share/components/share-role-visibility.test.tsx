@@ -63,6 +63,8 @@ function serverModel(): ShareModel {
     setManualIp: vi.fn(),
     deviceName: () => "server-pc",
     setDeviceName: vi.fn(),
+    portInput: () => "24800",
+    setPortInput: vi.fn(),
     statusQ: {
       data: {
         enabled: true,
@@ -86,16 +88,27 @@ function serverModel(): ShareModel {
         blockedApps: [],
         clipboardEnabled: true,
         lockHotkey: "",
+        swapCtrlCmd: false,
+        port: 24800,
       },
     },
     audioQ: { data: null },
     audioStateQ: { data: null },
     audioDevicesQ: { data: [] },
+    permissionsQ: {
+      data: {
+        accessibilityGranted: true,
+        screenRecordingGranted: true,
+        uipiBlocked: false,
+        platform: "windows",
+      },
+    },
     windowsQ: { data: [], isFetching: false, refetch: vi.fn() },
     onToggleEnabled: vi.fn(),
     onSetMode: vi.fn(),
     onPickRole: vi.fn(),
     onSaveDeviceName: vi.fn(),
+    onSetPort: vi.fn(),
     onDiscover: vi.fn(),
     onAddManual: vi.fn(),
     onStartPairing: vi.fn(),
@@ -109,6 +122,7 @@ function serverModel(): ShareModel {
     onSaveAudio: vi.fn(),
     onStartAudioStream: vi.fn(),
     onStopAudioStream: vi.fn(),
+    onTestAudioOutput: vi.fn(),
     onControlPeer: vi.fn(),
     onReleaseControl: vi.fn(),
     onForwardTest: vi.fn(),
@@ -194,10 +208,13 @@ describe("ClientSection (dials servers)", () => {
     expect(screen.getByText("settings.shareConnect")).toBeTruthy();
   });
 
-  it("shows no server-only layout/edge assignment", () => {
+  it("shows no server-only layout/edge assignment and keeps client permissions", () => {
     render(() => <ClientSection m={clientModel()} t={t} />);
     expect(screen.queryByText("settings.shareSwitchMode")).toBeNull();
     expect(screen.queryByText("Request control")).toBeNull();
     expect(screen.queryByText("Request test")).toBeNull();
+    expect(screen.getByText("settings.shareAllowMouse")).toBeTruthy();
+    expect(screen.getByText("settings.shareAllowKeyboard")).toBeTruthy();
+    expect(screen.getByText("settings.shareClipboardShare")).toBeTruthy();
   });
 });

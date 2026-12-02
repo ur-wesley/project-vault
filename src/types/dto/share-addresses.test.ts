@@ -26,17 +26,22 @@ function peerWith(ip: string, addresses?: string[]): PeerInfo {
 }
 
 describe("share dial-address ranking", () => {
-  it("ranks host LAN first, Tailscale second, public third, link-local last, loopback worst", () => {
+  it("ranks physical LAN first, 172.16/12 virtual adapters below, then Tailscale, public, link-local, loopback", () => {
     expect(shareIpRank("192.168.1.20")).toBe(0);
     expect(shareIpRank("10.0.0.5")).toBe(0);
-    expect(shareIpRank("172.16.4.2")).toBe(0);
-    expect(shareIpRank("172.32.0.1")).toBe(2);
-    expect(shareIpRank("100.64.0.7")).toBe(1);
-    expect(shareIpRank("100.127.9.9")).toBe(1);
-    expect(shareIpRank("8.8.8.8")).toBe(2);
-    expect(shareIpRank("169.254.10.20")).toBe(3);
-    expect(shareIpRank("127.0.0.1")).toBe(4);
-    expect(shareIpRank("::1")).toBe(4);
+    expect(shareIpRank("172.16.4.2")).toBe(1);
+    expect(shareIpRank("172.32.0.1")).toBe(3);
+    expect(shareIpRank("100.64.0.7")).toBe(2);
+    expect(shareIpRank("100.127.9.9")).toBe(2);
+    expect(shareIpRank("8.8.8.8")).toBe(3);
+    expect(shareIpRank("169.254.10.20")).toBe(4);
+    expect(shareIpRank("127.0.0.1")).toBe(5);
+    expect(shareIpRank("::1")).toBe(5);
+  });
+
+  it("prefers physical 192.168/16 over virtual 172.24.x adapter", () => {
+    const out = peerAddresses(peerWith("172.24.16.1", ["172.24.16.1", "192.168.1.20"]));
+    expect(out[0]).toBe("192.168.1.20");
   });
 
   it("detects loopback targets", () => {

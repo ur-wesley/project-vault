@@ -87,6 +87,16 @@ export type ShareStatus = {
   /** True once the server saw the client's applied-ack for `Enter`. */
   appliedEnter?: boolean | null;
   applied_enter?: boolean | null;
+  /** True when Win32 SendInput failed with UIPI against an elevated foreground window. */
+  uipiBlocked?: boolean | null;
+  uipi_blocked?: boolean | null;
+};
+
+export type SharePermissions = {
+  accessibilityGranted: boolean;
+  screenRecordingGranted: boolean;
+  uipiBlocked: boolean;
+  platform: "windows" | "macos" | "linux" | string;
 };
 
 /** Backend PeerInfo (camelCase) plus legacy `name`/`address`/`online` aliases. */
@@ -161,6 +171,30 @@ export type ShareConditions = {
   blockedApps: string[];
   clipboardEnabled: boolean;
   lockHotkey?: string | null;
+  swapCtrlCmd?: boolean | null;
+  port?: number | null;
+  allowMouse?: boolean | null;
+  allowKeyboard?: boolean | null;
+};
+
+export const DEFAULT_SHARE_CONDITIONS: ShareConditions = {
+  pauseOnFullscreen: true,
+  fullscreenMode: "gamesonly",
+  switchMode: "edge",
+  blockedApps: [],
+  clipboardEnabled: true,
+  lockHotkey: "",
+  swapCtrlCmd: false,
+  port: 24800,
+  allowMouse: true,
+  allowKeyboard: true,
+};
+
+export const DEFAULT_SHARE_PERMISSIONS: SharePermissions = {
+  accessibilityGranted: true,
+  screenRecordingGranted: true,
+  uipiBlocked: false,
+  platform: "windows",
 };
 
 export type PeerLayout = {
@@ -168,51 +202,20 @@ export type PeerLayout = {
   position: ShareLayoutPosition;
 };
 
-export type AudioMicMode = "always" | "pushtotalk";
-
-/** Backend AudioConfig (camelCase) plus legacy frontend aliases. */
-export type AudioConfig = {
-  enabled: boolean;
-  shareSystem: boolean;
-  shareMic: boolean;
-  micMode?: AudioMicMode | null;
-  sampleRate?: number | null;
-  bitrate?: number | null;
-  micEnabled?: boolean | null;
-  systemEnabled?: boolean | null;
-  deviceId?: string | null;
-  /** Client capture pre-gain, 0-100 (100 = unity). */
-  inputGain?: number | null;
-  input_gain?: number | null;
-  /** Server playback level for incoming client audio, 0-100 (100 = unity). */
-  outputVolume?: number | null;
-  output_volume?: number | null;
-  /** Server playback mute for incoming client audio. */
-  muted?: boolean | null;
-};
-
-export type AudioDevice = {
-  id: string;
-  name: string;
-  kind: "input" | "output";
-};
-
-/** Backend `share_get_audio_state` snapshot (camelCase). */
-export type AudioStreamState = {
-  streaming: boolean;
-  receiving: boolean;
-  queueFrames: number;
-  lastError?: string | null;
-  captureSource: string;
-  /** Live server playback level, 0-100 (echoes the persisted config). */
-  outputVolume?: number | null;
-  output_volume?: number | null;
-  /** Live server playback mute. */
-  muted?: boolean | null;
-  /** Live client capture pre-gain, 0-100. */
-  inputGain?: number | null;
-  input_gain?: number | null;
-};
+export {
+  audioDevicesOf,
+  audioInputGainOf,
+  audioMutedOf,
+  audioOutputVolumeOf,
+  audioStreamStateOf,
+  clampShareGain,
+  DEFAULT_AUDIO_CONFIG,
+  normalizeAudioConfig,
+  type AudioConfig,
+  type AudioDevice,
+  type AudioMicMode,
+  type AudioStreamState,
+} from "./share-audio";
 
 /** Backend `share_pairing_start` result (`session_id` arrives camelCase). */
 export type PairingStart = {
@@ -273,19 +276,19 @@ export function isLoopbackShareIp(raw: string): boolean {
 
 function shareIpRankParts(ip: string): [number, string] {
   const clean = ip.trim();
-  if (isLoopbackShareIp(clean)) return [4, clean];
+  if (isLoopbackShareIp(clean)) return [5, clean];
   const v4 = clean.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (!v4) return [2, clean];
+  if (!v4) return [3, clean];
   const o = [Number(v4[1]), Number(v4[2]), Number(v4[3]), Number(v4[4])];
-  if (o[0] === 169 && o[1] === 254) return [3, clean];
-  if (o[0] === 10 || (o[0] === 192 && o[1] === 168) || (o[0] === 172 && o[1] >= 16 && o[1] <= 31))
-    return [0, clean];
-  if (o[0] === 100 && o[1] >= 64 && o[1] <= 127) return [1, clean];
-  return [2, clean];
+  if (o[0] === 169 && o[1] === 254) return [4, clean];
+  if (o[0] === 10 || (o[0] === 192 && o[1] === 168)) return [0, clean];
+  if (o[0] === 172 && o[1] >= 16 && o[1] <= 31) return [1, clean];
+  if (o[0] === 100 && o[1] >= 64 && o[1] <= 127) return [2, clean];
+  return [3, clean];
 }
 
-/** Dial rank for one IP string (lower wins): physical private LAN (0),
-    Tailscale CGNAT (1), public/IPv6 (2), link-local (3), loopback (4).
+/** Dial rank for one IP string (lower wins): physical LAN (0), 172.16/12 (1),
+    Tailscale CGNAT (2), public/IPv6 (3), link-local (4), loopback (5).
     Mirrors the backend `rank_ipv4` so the picker sorts identically. */
 export function shareIpRank(raw: string): number {
   return shareIpRankParts(raw)[0];
@@ -465,66 +468,6 @@ export function pairingCodesOf(value: PairingStart | PairingCodes | unknown): st
   const codes: unknown = value.codes;
   if (Array.isArray(codes)) return codes.filter((c): c is string => typeof c === "string");
   return [];
-}
-
-/** Clamp a 0-100 gain to range (finite numbers only, else the fallback). */
-export function clampShareGain(raw: unknown, fallback: number): number {
-  if (typeof raw !== "number" || !Number.isFinite(raw)) return fallback;
-  if (raw <= 0) return 0;
-  if (raw >= 100) return 100;
-  return Math.round(raw);
-}
-
-/** Server playback level from a mixed-shape AudioConfig (camelCase + snake). */
-export function audioOutputVolumeOf(config: AudioConfig | unknown): number {
-  if (!isRecord(config)) return 100;
-  return clampShareGain(config.outputVolume ?? config.output_volume, 100);
-}
-
-/** Server playback mute from a mixed-shape AudioConfig. */
-export function audioMutedOf(config: AudioConfig | unknown): boolean {
-  if (!isRecord(config)) return false;
-  return config.muted === true;
-}
-
-/** Client capture pre-gain from a mixed-shape AudioConfig. */
-export function audioInputGainOf(config: AudioConfig | unknown): number {
-  if (!isRecord(config)) return 100;
-  return clampShareGain(config.inputGain ?? config.input_gain, 100);
-}
-
-/** Streaming snapshot with shape guard for mixed payloads. */
-export function audioStreamStateOf(value: AudioStreamState | unknown): AudioStreamState | null {
-  if (!isRecord(value)) return null;
-  if (typeof value.streaming !== "boolean" || typeof value.receiving !== "boolean") return null;
-  const queueFrames = typeof value.queueFrames === "number" ? value.queueFrames : 0;
-  const num = (v: unknown, fallback: number) =>
-    typeof v === "number" && Number.isFinite(v) ? v : fallback;
-  return {
-    streaming: value.streaming,
-    receiving: value.receiving,
-    queueFrames,
-    lastError: asString(value.lastError, ""),
-    captureSource: asString(value.captureSource, ""),
-    outputVolume: num(value.outputVolume ?? value.output_volume, 100),
-    muted: typeof value.muted === "boolean" ? value.muted : false,
-    inputGain: num(value.inputGain ?? value.input_gain, 100),
-  };
-}
-
-/** Audio device list with shape guard for mixed payloads. */
-export function audioDevicesOf(value: AudioDevice[] | unknown): AudioDevice[] {
-  if (!Array.isArray(value)) return [];
-  const out: AudioDevice[] = [];
-  for (const item of value) {
-    if (!isRecord(item)) continue;
-    const id = asString(item.id, "").trim();
-    const name = asString(item.name, "").trim();
-    if (!id || !name) continue;
-    const kindRaw = asString(item.kind, "").trim().toLowerCase();
-    out.push({ id, name, kind: kindRaw === "output" ? "output" : "input" });
-  }
-  return out;
 }
 
 /** Active window for the blocked-apps picker (subset of `WindowInfoDto`). */

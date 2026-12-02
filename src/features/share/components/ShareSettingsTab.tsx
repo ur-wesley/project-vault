@@ -29,6 +29,8 @@ export const ShareSettingsTab: Component<{ t: (k: string, a?: Record<string, unk
     const s = m.statusQ.data;
     if (s && !synced()) {
       m.setDeviceName(s.deviceName ?? "");
+      if (typeof s.port === "number" && s.port > 0) m.setPortInput(String(s.port));
+      if (shareRoleOf(s.mode, s.enabled) !== "off") setStep("settings");
       setSynced(true);
     }
   });
@@ -36,6 +38,9 @@ export const ShareSettingsTab: Component<{ t: (k: string, a?: Record<string, unk
   const status = () => m.statusQ.data;
   const enabled = () => status()?.enabled ?? false;
   const role = (): ShareRole => shareRoleOf(status()?.mode ?? "off", enabled());
+  const perms = () => m.permissionsQ.data;
+  const macAxMissing = () => perms()?.platform === "macos" && !perms()?.accessibilityGranted;
+  const uipiBlocked = () => Boolean(status()?.uipiBlocked || status()?.uipi_blocked || perms()?.uipiBlocked);
 
   /** Same-mode warning: pairing requires one Server + one Client.
       Unknown peer mode (`""`) never warns. */
@@ -124,8 +129,20 @@ export const ShareSettingsTab: Component<{ t: (k: string, a?: Record<string, unk
                   </p>
                 )}
               </Show>
-              <div class="flex items-end gap-2 py-1" id={settingElementId("share-status")}>
-                <TextField value={m.deviceName()} onChange={m.setDeviceName} class="flex-1">
+              <Show when={macAxMissing()}>
+                <p class="flex items-start gap-1.5 rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-[11px] text-warning">
+                  <span class="iconify mdi--alert-outline size-3.5 shrink-0 mt-px" aria-hidden="true" />
+                  {t("settings.shareMacAccessibilityWarning")}
+                </p>
+              </Show>
+              <Show when={uipiBlocked()}>
+                <p class="flex items-start gap-1.5 rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-[11px] text-warning">
+                  <span class="iconify mdi--shield-alert-outline size-3.5 shrink-0 mt-px" aria-hidden="true" />
+                  {t("settings.shareUipiBlockedWarning")}
+                </p>
+              </Show>
+              <div class="flex flex-wrap items-end gap-2 py-1" id={settingElementId("share-status")}>
+                <TextField value={m.deviceName()} onChange={m.setDeviceName} class="min-w-44 flex-1">
                   <TextFieldInput
                     type="text"
                     placeholder={t("settings.shareDeviceName")}
@@ -140,6 +157,27 @@ export const ShareSettingsTab: Component<{ t: (k: string, a?: Record<string, unk
                   class="h-9"
                   disabled={m.busy()}
                   onClick={() => void m.onSaveDeviceName()}
+                >
+                  {t("common.save")}
+                </Button>
+                <TextField value={m.portInput()} onChange={m.setPortInput} class="w-28">
+                  <TextFieldInput
+                    type="number"
+                    min={1}
+                    max={65535}
+                    aria-label={t("settings.sharePortLabel")}
+                    placeholder={t("settings.sharePortPlaceholder")}
+                    disabled={m.busy()}
+                    class="h-9 font-mono text-xs"
+                  />
+                </TextField>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  class="h-9"
+                  disabled={m.busy()}
+                  onClick={() => void m.onSetPort()}
                 >
                   {t("common.save")}
                 </Button>

@@ -283,3 +283,25 @@ export function PeerFlags(props: {
     </div>
   );
 }
+
+/** Live horizontal 0-100% RMS audio signal meter bar. */
+export function SignalLevelBar(props: { level: number; active: boolean; label: string }) {
+  const clamped = () => Math.max(0, Math.min(100, Math.round(props.level)));
+  return (
+    <div class="flex items-center gap-2" aria-label={props.label}>
+      <div class="h-2 w-24 overflow-hidden rounded-full bg-muted">
+        <div
+          class={
+            props.active
+              ? "h-full rounded-full bg-emerald-500 transition-[width] duration-150"
+              : "h-full rounded-full bg-muted-foreground/40 transition-[width] duration-150"
+          }
+          style={{ width: `${clamped()}%` }}
+        />
+      </div>
+      <span class="w-8 shrink-0 text-right font-mono text-[11px] text-muted-foreground">
+        {clamped()}%
+      </span>
+    </div>
+  );
+}

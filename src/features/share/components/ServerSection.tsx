@@ -14,8 +14,6 @@ import { Separator } from "~/components/ui/separator";
 import { useI18n } from "~/lib/i18n-context";
 import { settingElementId } from "~/features/settings/lib/settings-index";
 import {
-  audioMutedOf,
-  audioOutputVolumeOf,
   findSharePeer,
   peerDialCandidates,
   peerDisplayName,
@@ -30,7 +28,8 @@ import {
 import type { ShareModel, ShareT } from "../model/useShareModel";
 import { ConnectedPeerCard } from "./ConnectedPeerCard";
 import { BlockedAppsField } from "./BlockedAppsField";
-import { AddressSelect, AudioReceiveLevel, DeviceSelect, PeerFlags, Row, Sw, SwitchModeSelect } from "./share-controls";
+import { ShareAudioPanel } from "./ShareAudioPanel";
+import { AddressSelect, Row, Sw, SwitchModeSelect } from "./share-controls";
 
 /** Server (controller) settings: Connected-now (incoming polled clients),
     trusted/paired clients with layout edges, Request control/test, flags,
@@ -70,9 +69,6 @@ export const ServerSection: Component<{ m: ShareModel; t: ShareT }> = (props) =>
     return hit ? peerDisplayName(hit) || id : id;
   };
   const conditions = () => m().conditionsQ.data;
-  const audio = () => m().audioQ.data;
-  const audioState = () => m().audioStateQ.data ?? null;
-  const audioDevices = () => m().audioDevicesQ.data ?? [];
 
   const edgeHint = () => {
     const layout = status()?.layout as Record<string, string> | null | undefined;
@@ -286,19 +282,6 @@ export const ServerSection: Component<{ m: ShareModel; t: ShareT }> = (props) =>
                         type="button"
                         variant="ghost"
                         size="sm"
-                        class="h-7 text-xs"
-                        disabled={m().busy()}
-                        onClick={() =>
-                          void m().onSetLayout(peer.id, peer.layoutPosition === "left" ? "right" : "left")
-                        }
-                      >
-                        <span class="iconify mdi--swap-horizontal size-3.5" aria-hidden="true" />
-                        {t(peer.layoutPosition === "left" ? "settings.shareLeft" : "settings.shareRight")}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
                         class="h-7 text-xs text-destructive"
                         disabled={m().busy()}
                         onClick={() => void m().onUnpair(peer.id)}
@@ -307,33 +290,33 @@ export const ServerSection: Component<{ m: ShareModel; t: ShareT }> = (props) =>
                       </Button>
                     </div>
                   </div>
-                  <div class="flex flex-wrap items-center gap-1 pt-1">
-                    <For each={["left", "right", "above", "below"] as const}>
-                      {(pos) => (
-                        <Button
-                          type="button"
-                          variant={peer.layoutPosition === pos ? "outline" : "ghost"}
-                          size="sm"
-                          class="h-6 px-2 text-[11px]"
-                          disabled={m().busy()}
-                          onClick={() => void m().onSetLayout(peer.id, pos)}
-                        >
-                          {pos}
-                        </Button>
-                      )}
-                    </For>
+                  <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div class="flex flex-wrap items-center gap-1">
+                      <For each={["left", "right", "above", "below"] as const}>
+                        {(pos) => (
+                          <Button
+                            type="button"
+                            variant={peer.layoutPosition === pos ? "outline" : "ghost"}
+                            size="sm"
+                            class="h-6 px-2 text-[11px]"
+                            disabled={m().busy()}
+                            onClick={() => void m().onSetLayout(peer.id, pos)}
+                          >
+                            {pos}
+                          </Button>
+                        )}
+                      </For>
+                    </div>
+                    <label class="flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <Sw
+                        checked={peer.audioEnabled}
+                        label={t("settings.shareAllowPeerAudio")}
+                        disabled={m().busy()}
+                        onChange={(v) => void m().onSetPeerFlags(peer.id, { audioEnabled: v })}
+                      />
+                      {t("settings.shareAllowPeerAudio")}
+                    </label>
                   </div>
-                  <PeerFlags
-                    peer={peer}
-                    disabled={m().busy()}
-                    labels={{
-                      mouse: t("settings.shareMouse"),
-                      keyboard: t("settings.shareKeyboard"),
-                      clipboard: t("settings.shareClipboard"),
-                      audio: t("settings.shareAudio"),
-                    }}
-                    onFlag={(id, f) => void m().onSetPeerFlags(id, f)}
-                  />
                 </div>
               )}
             </For>
@@ -390,6 +373,19 @@ export const ServerSection: Component<{ m: ShareModel; t: ShareT }> = (props) =>
                 />
                 <Separator />
                 <Row
+                  label={t("settings.shareSwapCtrlCmd")}
+                  hint={t("settings.shareSwapCtrlCmdHint")}
+                  control={
+                    <Sw
+                      checked={Boolean(c().swapCtrlCmd)}
+                      label={t("settings.shareSwapCtrlCmd")}
+                      disabled={m().busy()}
+                      onChange={(v) => void m().onSaveConditions({ ...c(), swapCtrlCmd: v })}
+                    />
+                  }
+                />
+                <Separator />
+                <Row
                   label={t("settings.sharePauseHotkey")}
                   hint={t("settings.sharePauseHotkeyHint")}
                   control={
@@ -424,84 +420,19 @@ export const ServerSection: Component<{ m: ShareModel; t: ShareT }> = (props) =>
               </>
             )}
           </Show>
-          <div id={settingElementId("share-audio")} class="flex flex-col gap-2">
-            <Show when={audio()}>
-              {(a) => (
-                <>
-                  <Separator />
-                  <p class="text-[11px] text-muted-foreground">{t("settings.shareAudioReceiveHint")}</p>
-                  <Row
-                    label={t("settings.shareAudioEnabled")}
-                    hint={t("settings.shareAudioEnabledHint")}
-                    control={
-                      <Sw
-                        checked={a().enabled}
-                        label={t("settings.shareAudioEnabled")}
-                        disabled={m().busy()}
-                        onChange={(v) => void m().onSaveAudio({ ...a(), enabled: v })}
-                      />
-                    }
-                  />
-                  <Separator />
-                  <AudioReceiveLevel
-                    volume={audioOutputVolumeOf(a())}
-                    muted={audioMutedOf(a())}
-                    disabled={m().busy()}
-                    labels={{
-                      volume: t("settings.shareAudioVolume"),
-                      volumeHint: t("settings.shareAudioVolumeHint"),
-                      mute: t("settings.shareAudioMute"),
-                      muteHint: t("settings.shareAudioMuteHint"),
-                    }}
-                    onVolume={(v) => void m().onSaveAudio({ ...a(), outputVolume: v })}
-                    onMuted={(v) => void m().onSaveAudio({ ...a(), muted: v })}
-                  />
-                  <Separator />
-                  <Row
-                    label={t("settings.shareAudioStatus")}
-                    hint={t("settings.shareAudioStatusHint")}
-                    control={
-                      <div class="flex items-center gap-2">
-                        <Show
-                          when={audioState()?.receiving}
-                          fallback={<Badge variant="secondary">{t("settings.shareAudioIdle")}</Badge>}
-                        >
-                          <Badge variant="default" class="bg-sky-500/15 text-sky-500 border-sky-500/20">
-                            <span class="size-2 rounded-full bg-sky-500 animate-pulse" />
-                            {t("settings.shareAudioReceiving")}
-                          </Badge>
-                        </Show>
-                      </div>
-                    }
-                  />
-                  <Show when={typeof audioState()?.lastError === "string" && (audioState()?.lastError?.length ?? 0) > 0}>
-                    <p class="flex items-start gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive">
-                      <span class="iconify mdi--alert-outline size-3.5 shrink-0 mt-px" aria-hidden="true" />
-                      {audioState()?.lastError ?? ""}
-                    </p>
-                  </Show>
-                  <Show when={audioDevices().length === 0}>
-                    <span class="text-[11px] text-muted-foreground">{t("settings.shareAudioNoDevices")}</span>
-                  </Show>
-                  <Show when={audioDevices().length > 0}>
-                    <Row
-                      label={t("settings.shareAudioDevice")}
-                      hint={audioState()?.captureSource || t("settings.shareAudioDeviceHint")}
-                      control={
-                        <DeviceSelect
-                          devices={audioDevices()}
-                          value={a().deviceId ?? null}
-                          disabled={m().busy()}
-                          defaultLabel={t("settings.shareAudioDefaultDevice")}
-                          onPick={(id) => void m().onSaveAudio({ ...a(), deviceId: id })}
-                        />
-                      }
-                    />
-                  </Show>
-                </>
-              )}
-            </Show>
-          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader class="pb-2">
+          <CardTitle class="flex items-center gap-2 text-base">
+            <span class="iconify mdi--volume-high size-4 text-primary" aria-hidden="true" />
+            {t("settings.shareAudioServerTitle")}
+          </CardTitle>
+          <CardDescription>{t("settings.shareAudioReceiveHint")}</CardDescription>
+        </CardHeader>
+        <CardContent class="flex flex-col gap-2" id={settingElementId("share-audio")}>
+          <ShareAudioPanel role="server" m={m()} t={props.t} audioTarget={activePeer()} />
         </CardContent>
       </Card>
     </div>

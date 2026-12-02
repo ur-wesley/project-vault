@@ -36,4 +36,5 @@ export const queryKeys = {
   shareWindows: ["share", "windows"] as const,
   shareAudioDevices: ["share", "audio-devices"] as const,
   shareAudioState: ["share", "audio-state"] as const,
+  sharePermissions: ["share", "permissions"] as const,
 };

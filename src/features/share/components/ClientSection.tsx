@@ -23,7 +23,8 @@ import {
   type TrustedPeer,
 } from "~/types/dto/share";
 import type { ShareModel, ShareT } from "../model/useShareModel";
-import { AddressSelect, DeviceSelect, Row, Sw } from "./share-controls";
+import { ShareAudioPanel } from "./ShareAudioPanel";
+import { AddressSelect, Row, Sw } from "./share-controls";
 
 /** Client (controlled) settings: controller status + Release, release
     hotkey (Esc always), audio send. No layout edges, switch, pause,
@@ -47,9 +48,7 @@ export const ClientSection: Component<{ m: ShareModel; t: ShareT }> = (props) =>
     const hit = findSharePeer(id, m().trustedQ.data ?? [], status()?.peers ?? [], m().peersQ.data ?? []);
     return hit ? peerDisplayName(hit) || id : id;
   };
-  const audio = () => m().audioQ.data;
-  const audioState = () => m().audioStateQ.data ?? null;
-  const audioDevices = () => m().audioDevicesQ.data ?? [];
+  const conditions = () => m().conditionsQ.data;
   const audioTarget = () => controlledId() ?? m().trustedQ.data?.[0]?.id ?? null;
 
   const untrustedPeers = () => {
@@ -254,7 +253,72 @@ export const ClientSection: Component<{ m: ShareModel; t: ShareT }> = (props) =>
       </Card>
 
       <Card>
-        <CardContent class="flex flex-col gap-2 pt-4" id={settingElementId("share-conditions")}>
+        <CardHeader class="pb-2">
+          <CardTitle class="flex items-center gap-2 text-base">
+            <span class="iconify mdi--tune-variant size-4 text-primary" aria-hidden="true" />
+            {t("settings.shareClientPermissionsTitle")}
+          </CardTitle>
+          <CardDescription>{t("settings.shareClientPermissionsHint")}</CardDescription>
+        </CardHeader>
+        <CardContent class="flex flex-col gap-2" id={settingElementId("share-conditions")}>
+          <Show when={conditions()}>
+            {(c) => (
+              <>
+                <Row
+                  label={t("settings.shareAllowMouse")}
+                  hint={t("settings.shareAllowMouseHint")}
+                  control={
+                    <Sw
+                      checked={c().allowMouse ?? true}
+                      label={t("settings.shareAllowMouse")}
+                      disabled={m().busy()}
+                      onChange={(v) => void m().onSaveConditions({ ...c(), allowMouse: v })}
+                    />
+                  }
+                />
+                <Separator />
+                <Row
+                  label={t("settings.shareAllowKeyboard")}
+                  hint={t("settings.shareAllowKeyboardHint")}
+                  control={
+                    <Sw
+                      checked={c().allowKeyboard ?? true}
+                      label={t("settings.shareAllowKeyboard")}
+                      disabled={m().busy()}
+                      onChange={(v) => void m().onSaveConditions({ ...c(), allowKeyboard: v })}
+                    />
+                  }
+                />
+                <Separator />
+                <Row
+                  label={t("settings.shareClipboardShare")}
+                  hint={t("settings.shareClipboardShareHint")}
+                  control={
+                    <Sw
+                      checked={c().clipboardEnabled}
+                      label={t("settings.shareClipboardShare")}
+                      disabled={m().busy()}
+                      onChange={(v) => void m().onSaveConditions({ ...c(), clipboardEnabled: v })}
+                    />
+                  }
+                />
+                <Separator />
+                <Row
+                  label={t("settings.shareSwapCtrlCmd")}
+                  hint={t("settings.shareSwapCtrlCmdHint")}
+                  control={
+                    <Sw
+                      checked={Boolean(c().swapCtrlCmd)}
+                      label={t("settings.shareSwapCtrlCmd")}
+                      disabled={m().busy()}
+                      onChange={(v) => void m().onSaveConditions({ ...c(), swapCtrlCmd: v })}
+                    />
+                  }
+                />
+                <Separator />
+              </>
+            )}
+          </Show>
           <Row
             label={t("settings.shareReleaseHotkey")}
             hint={t("settings.shareReleaseHotkeyHint")}
@@ -272,130 +336,19 @@ export const ClientSection: Component<{ m: ShareModel; t: ShareT }> = (props) =>
               />
             }
           />
-          <div id={settingElementId("share-audio")} class="flex flex-col gap-2">
-            <Show when={audio()}>
-              {(a) => (
-                <>
-                  <Separator />
-                  <p class="text-[11px] text-muted-foreground">{t("settings.shareAudioSendHint")}</p>
-                  <Row
-                    label={t("settings.shareAudioEnabled")}
-                    hint={t("settings.shareAudioEnabledHint")}
-                    control={
-                      <Sw
-                        checked={a().enabled}
-                        label={t("settings.shareAudioEnabled")}
-                        disabled={m().busy()}
-                        onChange={(v) => void m().onSaveAudio({ ...a(), enabled: v })}
-                      />
-                    }
-                  />
-                  <Separator />
-                  <Row
-                    label={t("settings.shareMic")}
-                    hint={t("settings.shareMicHint")}
-                    control={
-                      <Sw
-                        checked={a().shareMic}
-                        label={t("settings.shareMic")}
-                        disabled={m().busy()}
-                        onChange={(v) => void m().onSaveAudio({ ...a(), shareMic: v })}
-                      />
-                    }
-                  />
-                  <Separator />
-                  <Row
-                    label={t("settings.shareSystemAudio")}
-                    hint={t("settings.shareSystemAudioHint")}
-                    control={
-                      <Sw
-                        checked={a().shareSystem}
-                        label={t("settings.shareSystemAudio")}
-                        disabled={m().busy()}
-                        onChange={(v) => void m().onSaveAudio({ ...a(), shareSystem: v })}
-                      />
-                    }
-                  />
-                  <Separator />
-                  <Row
-                    label={t("settings.shareAudioDevice")}
-                    hint={audioState()?.captureSource || t("settings.shareAudioDeviceHint")}
-                    control={
-                      <Show
-                        when={audioDevices().length > 0}
-                        fallback={
-                          <span class="text-[11px] text-muted-foreground">
-                            {t("settings.shareAudioNoDevices")}
-                          </span>
-                        }
-                      >
-                        <DeviceSelect
-                          devices={audioDevices()}
-                          value={a().deviceId ?? null}
-                          disabled={m().busy()}
-                          defaultLabel={t("settings.shareAudioDefaultDevice")}
-                          onPick={(id) => void m().onSaveAudio({ ...a(), deviceId: id })}
-                        />
-                      </Show>
-                    }
-                  />
-                  <Separator />
-                  <Row
-                    label={t("settings.shareAudioStatus")}
-                    hint={t("settings.shareAudioStatusHint")}
-                    control={
-                      <div class="flex items-center gap-2">
-                        <Show
-                          when={audioState()?.streaming}
-                          fallback={<Badge variant="secondary">{t("settings.shareAudioIdle")}</Badge>}
-                        >
-                          <Badge variant="default" class="bg-emerald-500/15 text-emerald-500 border-emerald-500/20">
-                            <span class="size-2 rounded-full bg-emerald-500 animate-pulse" />
-                            {t("settings.shareAudioStreaming")}
-                          </Badge>
-                        </Show>
-                        <Show
-                          when={audioState()?.streaming}
-                          fallback={
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              class="h-7 text-xs"
-                              disabled={m().busy() || !a().enabled || !audioTarget()}
-                              onClick={() => {
-                                const id = audioTarget();
-                                if (id) void m().onStartAudioStream(id);
-                              }}
-                            >
-                              {t("settings.shareAudioStart")}
-                            </Button>
-                          }
-                        >
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            class="h-7 text-xs"
-                            disabled={m().busy()}
-                            onClick={() => void m().onStopAudioStream()}
-                          >
-                            {t("settings.shareAudioStop")}
-                          </Button>
-                        </Show>
-                      </div>
-                    }
-                  />
-                  <Show when={typeof audioState()?.lastError === "string" && (audioState()?.lastError?.length ?? 0) > 0}>
-                    <p class="flex items-start gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive">
-                      <span class="iconify mdi--alert-outline size-3.5 shrink-0 mt-px" aria-hidden="true" />
-                      {audioState()?.lastError ?? ""}
-                    </p>
-                  </Show>
-                </>
-              )}
-            </Show>
-          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader class="pb-2">
+          <CardTitle class="flex items-center gap-2 text-base">
+            <span class="iconify mdi--microphone-outline size-4 text-primary" aria-hidden="true" />
+            {t("settings.shareAudioClientTitle")}
+          </CardTitle>
+          <CardDescription>{t("settings.shareAudioSendHint")}</CardDescription>
+        </CardHeader>
+        <CardContent class="flex flex-col gap-2" id={settingElementId("share-audio")}>
+          <ShareAudioPanel role="client" m={m()} t={props.t} audioTarget={audioTarget()} />
         </CardContent>
       </Card>
     </div>

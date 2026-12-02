@@ -10,6 +10,7 @@ import type {
   ShareLayoutMap,
   ShareLayoutPosition,
   ShareMode,
+  SharePermissions,
   ShareStatus,
   TrustedPeer,
   WindowInfoDto,
@@ -32,13 +33,21 @@ export function shareSetDeviceName(deviceName: string) {
   return tauriInvoke<ShareStatus>("share_set_device_name", { deviceName });
 }
 
+export function shareSetPort(port: number) {
+  return tauriInvoke<ShareStatus>("share_set_port", { port });
+}
+
+export function shareGetPermissions() {
+  return tauriInvoke<SharePermissions>("share_get_permissions");
+}
+
 export function shareGetFingerprint() {
   return tauriInvoke<string>("share_get_fingerprint");
 }
 
 export function shareDiscoverPeers(timeoutSecs?: number) {
   return tauriInvoke<PeerInfo[]>("share_discover_peers", {
-    timeout_secs: timeoutSecs ?? null,
+    timeoutSecs: timeoutSecs ?? null,
   });
 }
 
@@ -157,6 +166,10 @@ export function shareStartAudioStream(peerId?: string) {
 
 export function shareStopAudioStream() {
   return tauriInvoke<AudioStreamState>("share_stop_audio_stream");
+}
+
+export function shareTestAudioOutput() {
+  return tauriInvoke<void>("share_test_audio_output");
 }
 
 export function sharePushClipboard(input?: { text?: string; peerId?: string }) {

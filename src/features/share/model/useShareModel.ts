@@ -17,7 +17,18 @@ import type {
   ShareWindow,
   TrustedPeer,
 } from "~/types/dto";
-import { audioDevicesOf, audioInputGainOf, audioMutedOf, audioOutputVolumeOf, audioStreamStateOf, pairingCodesOf, pairingSessionIdOf, shareShouldBrowsePeers, shareWindowsOf } from "~/types/dto/share";
+import {
+  DEFAULT_AUDIO_CONFIG,
+  DEFAULT_SHARE_CONDITIONS,
+  DEFAULT_SHARE_PERMISSIONS,
+  audioDevicesOf,
+  audioStreamStateOf,
+  normalizeAudioConfig,
+  pairingCodesOf,
+  pairingSessionIdOf,
+  shareShouldBrowsePeers,
+  shareWindowsOf,
+} from "~/types/dto/share";
 import { queryKeys } from "~/services/query-keys";
 import {
   shareAddManualPeer,
@@ -26,6 +37,7 @@ import {
   shareGetAudioConfig,
   shareGetAudioState,
   shareGetConditions,
+  shareGetPermissions,
   shareGetStatus,
   shareListAudioDevices,
   shareListTrusted,
@@ -46,36 +58,16 @@ import {
   shareSetMode,
   shareSetPeerAddress,
   shareSetPeerFlags,
+  shareSetPort,
   shareStartAudioStream,
   shareStopAudioStream,
+  shareTestAudioOutput,
   shareTogglePause,
   shareUnpair,
 } from "~/services/tauri/share";
 import { stableErrorMessage } from "~/lib/invoke-error";
 
 export type ShareT = (key: string, args?: Record<string, unknown>) => string;
-
-const DEFAULT_CONDITIONS: ShareConditions = {
-  pauseOnFullscreen: true,
-  fullscreenMode: "gamesonly",
-  switchMode: "edge",
-  blockedApps: [],
-  clipboardEnabled: true,
-  lockHotkey: "",
-};
-
-const DEFAULT_AUDIO: AudioConfig = {
-  enabled: false,
-  shareSystem: false,
-  shareMic: false,
-  micMode: "always",
-  sampleRate: 48000,
-  bitrate: 32000,
-  deviceId: null,
-  inputGain: 100,
-  outputVolume: 100,
-  muted: false,
-};
 
 async function unwrap<T>(t: ShareT, p: ResultAsync<T, StableError>, fallback: T): Promise<T> {
   const r = await p;
@@ -91,6 +83,7 @@ export function useShareModel(t: ShareT) {
   const [busy, setBusy] = createSignal(false);
   const [manualIp, setManualIp] = createSignal("");
   const [deviceName, setDeviceName] = createSignal("");
+  const [portInput, setPortInput] = createSignal("24800");
   const [pairingOpen, setPairingOpen] = createSignal(false);
   const [pairingCodes, setPairingCodes] = createSignal<PairingStart | null>(null);
   const [pairingSessionId, setPairingSessionId] = createSignal<string | null>(null);
@@ -163,12 +156,17 @@ export function useShareModel(t: ShareT) {
 
   const conditionsQ = createQuery(() => ({
     queryKey: [...queryKeys.shareConditions] as const,
-    queryFn: () => unwrap(t, shareGetConditions(), DEFAULT_CONDITIONS),
+    queryFn: () => unwrap(t, shareGetConditions(), DEFAULT_SHARE_CONDITIONS),
   }));
 
   const audioQ = createQuery(() => ({
     queryKey: ["share", "audio-config"] as const,
-    queryFn: () => unwrap(t, shareGetAudioConfig(), DEFAULT_AUDIO),
+    queryFn: () => unwrap(t, shareGetAudioConfig(), DEFAULT_AUDIO_CONFIG),
+  }));
+
+  const permissionsQ = createQuery(() => ({
+    queryKey: [...queryKeys.sharePermissions] as const,
+    queryFn: () => unwrap(t, shareGetPermissions(), DEFAULT_SHARE_PERMISSIONS),
   }));
 
   const audioDevicesQ = createQuery(() => ({
@@ -190,8 +188,7 @@ export function useShareModel(t: ShareT) {
       if (r.isErr()) return null as AudioStreamState | null;
       return audioStreamStateOf(r.value);
     },
-    // Cheap poll so the streaming/receiving indicator clears itself.
-    refetchInterval: 2000,
+    refetchInterval: () => (audioQ.data?.enabled ? 750 : 2500),
   }));
 
   // Active windows for the blocked-apps picker. On demand only (mount +
@@ -513,23 +510,28 @@ export function useShareModel(t: ShareT) {
   const onSaveAudio = async (c: AudioConfig) => {
     setBusy(true);
     try {
-      const normalized: AudioConfig = {
-        enabled: c.enabled,
-        shareSystem: c.shareSystem ?? c.systemEnabled ?? false,
-        shareMic: c.shareMic ?? c.micEnabled ?? false,
-        micMode: c.micMode ?? "always",
-        sampleRate: c.sampleRate ?? 48000,
-        bitrate: c.bitrate ?? 32000,
-        deviceId: c.deviceId ?? null,
-        inputGain: audioInputGainOf(c),
-        outputVolume: audioOutputVolumeOf(c),
-        muted: audioMutedOf(c),
-      };
+      const normalized = normalizeAudioConfig(c);
       const r = await shareSetAudioConfig(normalized);
       if (r.isErr()) toast.error(stableErrorMessage(t as never, r.error));
       else {
         toast.success(t("settings.saved"));
         await refresh(["share", "audio-config"]);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onSetPort = async () => {
+    const parsed = Number.parseInt(portInput().trim(), 10);
+    if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 65535) return;
+    setBusy(true);
+    try {
+      const r = await shareSetPort(parsed);
+      if (r.isErr()) toast.error(stableErrorMessage(t as never, r.error));
+      else {
+        toast.success(t("settings.sharePortSaved"));
+        await refresh(queryKeys.shareStatus, queryKeys.shareConditions);
       }
     } finally {
       setBusy(false);
@@ -558,15 +560,26 @@ export function useShareModel(t: ShareT) {
     }
   };
 
+  const onTestAudioOutput = async () => {
+    setBusy(true);
+    try {
+      const r = await shareTestAudioOutput();
+      if (r.isErr()) toast.error(stableErrorMessage(t as never, r.error));
+      else await refresh(queryKeys.shareAudioState);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return {
-    busy, manualIp, setManualIp, deviceName, setDeviceName,
+    busy, manualIp, setManualIp, deviceName, setDeviceName, portInput, setPortInput,
     pairingOpen, pairingCodes, pairingSessionId, pairingPhase, pairingStatus,
     pairingRole,
-    statusQ, peersQ, trustedQ, conditionsQ, audioQ, audioDevicesQ, audioStateQ, windowsQ, isServer,
-    onToggleEnabled, onSetMode, onPickRole, onSaveDeviceName, onDiscover, onAddManual,
+    statusQ, peersQ, trustedQ, conditionsQ, audioQ, audioDevicesQ, audioStateQ, permissionsQ, windowsQ, isServer,
+    onToggleEnabled, onSetMode, onPickRole, onSaveDeviceName, onSetPort, onDiscover, onAddManual,
     onStartPairing, onPickCode, onCancelPairing, onUnpair,
     onSaveConditions, onSetLayout, onSetPeerFlags, onSetPeerAddress, onSaveAudio,
-    onStartAudioStream, onStopAudioStream,
+    onStartAudioStream, onStopAudioStream, onTestAudioOutput,
     onControlPeer, onReleaseControl, onForwardTest, onNudgeMouse, onTogglePause,
   };
 }
