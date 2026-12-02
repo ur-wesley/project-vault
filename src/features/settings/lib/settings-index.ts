@@ -25,9 +25,49 @@ const TAB_LABEL_KEYS: Record<string, string> = {
   accounts: "settings.tabAccounts",
   notifications: "settings.tabNotifications",
   mcp: "settings.tabMcp",
+  share: "settings.tabShare",
 };
 
 const STATIC_SETTINGS_ITEMS: SettingsSearchItem[] = [
+  {
+    id: "share-status",
+    tab: "share",
+    labelKey: "settings.shareTitle",
+    descriptionKey: "settings.shareDescription",
+    extraKeys: [
+      "settings.shareEnable",
+      "settings.shareMode",
+      "settings.shareDeviceName",
+    ],
+  },
+  {
+    id: "share-peers",
+    tab: "share",
+    labelKey: "settings.shareDiscovered",
+    descriptionKey: "settings.shareDiscoveredHint",
+    extraKeys: ["settings.shareConnect", "settings.shareManualIp"],
+  },
+  {
+    id: "share-trusted",
+    tab: "share",
+    labelKey: "settings.shareTrusted",
+    descriptionKey: "settings.shareTrustedHint",
+    extraKeys: ["settings.shareUnpair", "settings.shareMouse", "settings.shareKeyboard"],
+  },
+  {
+    id: "share-conditions",
+    tab: "share",
+    labelKey: "settings.shareConditions",
+    descriptionKey: "settings.shareConditionsHint",
+    extraKeys: ["settings.sharePauseFullscreen", "settings.shareBlockedApps"],
+  },
+  {
+    id: "share-audio",
+    tab: "share",
+    labelKey: "settings.shareAudioTitle",
+    descriptionKey: "settings.shareAudioHint",
+    extraKeys: ["settings.shareMic", "settings.shareSystemAudio"],
+  },
   {
     id: "mcp-server",
     tab: "mcp",

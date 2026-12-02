@@ -29,4 +29,11 @@ export const queryKeys = {
   projectSearch: (projectId: string, query: string) =>
     ["project", projectId, "search", query] as const,
   clipboardHistory: (kind?: string) => ["clipboard", "history", kind ?? "all"] as const,
+  shareStatus: ["share", "status"] as const,
+  sharePeers: ["share", "peers"] as const,
+  shareTrusted: ["share", "trusted"] as const,
+  shareConditions: ["share", "conditions"] as const,
+  shareWindows: ["share", "windows"] as const,
+  shareAudioDevices: ["share", "audio-devices"] as const,
+  shareAudioState: ["share", "audio-state"] as const,
 };

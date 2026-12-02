@@ -7,4 +7,5 @@ pub mod mcp;
 pub mod orphans;
 pub mod playtime;
 pub mod plugins;
+pub mod startup_log;
 pub mod watchers;

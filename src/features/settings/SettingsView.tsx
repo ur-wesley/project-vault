@@ -21,6 +21,7 @@ import { TemplatesSettingsTab } from "./components/TemplatesSettingsTab";
 import { PluginsSettingsTab } from "./components/PluginsSettingsTab";
 import { NotificationSettingsTab } from "./components/NotificationSettingsTab";
 import { McpSettingsTab } from "./components/McpSettingsTab";
+import { ShareSettingsTab } from "~/features/share";
 import { SettingsSearch } from "./components/SettingsSearch";
 import { jumpToSetting } from "./lib/jump-to-setting";
 
@@ -101,60 +102,66 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
             onChange={props.onTabChange}
             class="flex flex-1 flex-col overflow-hidden"
           >
-            <TabsList class="mb-6 h-9 w-full shrink-0 flex justify-start bg-muted/40 p-1">
+            <TabsList class="mb-6 h-9 w-full shrink-0 flex flex-nowrap justify-start gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap bg-muted/40 p-1 scrollbar-none">
               <TabsTrigger
                 value="general"
-                class="flex-1 text-xs font-semibold uppercase tracking-wider"
+                class="shrink-0 whitespace-nowrap text-xs font-semibold uppercase tracking-wider"
               >
                 {t("settings.tabGeneral") as string}
               </TabsTrigger>
               <TabsTrigger
                 value="locations"
-                class="flex-1 text-xs font-semibold uppercase tracking-wider"
+                class="shrink-0 whitespace-nowrap text-xs font-semibold uppercase tracking-wider"
               >
                 {t("settings.tabLocations") as string}
               </TabsTrigger>
               <TabsTrigger
                 value="tools"
-                class="flex-1 text-xs font-semibold uppercase tracking-wider"
+                class="shrink-0 whitespace-nowrap text-xs font-semibold uppercase tracking-wider"
               >
                 {t("settings.tabTools") as string}
               </TabsTrigger>
               <TabsTrigger
                 value="shortcuts"
-                class="flex-1 text-xs font-semibold uppercase tracking-wider"
+                class="shrink-0 whitespace-nowrap text-xs font-semibold uppercase tracking-wider"
               >
                 {t("settings.tabShortcuts") as string}
               </TabsTrigger>
               <TabsTrigger
                 value="templates"
-                class="flex-1 text-xs font-semibold uppercase tracking-wider"
+                class="shrink-0 whitespace-nowrap text-xs font-semibold uppercase tracking-wider"
               >
                 {t("settings.tabTemplates") as string}
               </TabsTrigger>
               <TabsTrigger
                 value="plugins"
-                class="flex-1 text-xs font-semibold uppercase tracking-wider"
+                class="shrink-0 whitespace-nowrap text-xs font-semibold uppercase tracking-wider"
               >
                 {(t("settings.tabPlugins") as string) ?? "Plugins"}
               </TabsTrigger>
               <TabsTrigger
                 value="accounts"
-                class="flex-1 text-xs font-semibold uppercase tracking-wider"
+                class="shrink-0 whitespace-nowrap text-xs font-semibold uppercase tracking-wider"
               >
                 {t("settings.tabAccounts") as string}
               </TabsTrigger>
               <TabsTrigger
                 value="notifications"
-                class="flex-1 text-xs font-semibold uppercase tracking-wider"
+                class="shrink-0 whitespace-nowrap text-xs font-semibold uppercase tracking-wider"
               >
                 {t("settings.tabNotifications") as string}
               </TabsTrigger>
               <TabsTrigger
                 value="mcp"
-                class="flex-1 text-xs font-semibold uppercase tracking-wider"
+                class="shrink-0 whitespace-nowrap text-xs font-semibold uppercase tracking-wider"
               >
                 {(t("settings.tabMcp") as string) ?? "MCP"}
+              </TabsTrigger>
+              <TabsTrigger
+                value="share"
+                class="shrink-0 whitespace-nowrap text-xs font-semibold uppercase tracking-wider"
+              >
+                {(t("settings.tabShare") as string) ?? "Share"}
               </TabsTrigger>
             </TabsList>
 
@@ -256,6 +263,8 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
               <TabsContent value="mcp" class="outline-none animate-in fade-in duration-300">
                 <McpSettingsTab />
               </TabsContent>
+
+              <ShareSettingsTab t={tAny} />
             </div>
           </Tabs>
         </div>

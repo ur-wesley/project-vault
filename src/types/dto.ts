@@ -14,4 +14,5 @@ export * from "./dto/project";
 export * from "./dto/screenshot";
 export * from "./dto/search";
 export * from "./dto/settings";
+export * from "./dto/share";
 export * from "./dto/tasks";

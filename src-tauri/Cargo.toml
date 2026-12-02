@@ -52,7 +52,7 @@ ignore = "0.4"
 sysinfo = { version = "0.33", default-features = false, features = ["system", "disk"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
-tokio = { version = "1", default-features = false, features = [
+tokio = { version = "1.54.1", default-features = false, features = [
   "time",
   "sync",
   "rt",
@@ -73,9 +73,24 @@ mlua = { version = "0.10.2", features = ["luau", "serialize", "async"] }
 zstd-sys = "=2.0.9"
 xcap = "0.9"
 image = { version = "0.25", default-features = false, features = ["png"] }
-arboard = "3.4"
-enigo = "0.3"
+arboard = "3.7.0"
+enigo = "0.6.1"
+mdns-sd = "0.21.7"
+rustls = "0.23.46"
+tokio-rustls = "0.26.6"
+rcgen = "0.14.10"
+ring = "0.17"
+x509-parser = "0.18"
+rustls-pki-types = "1"
+cpal = { version = "0.18.2", optional = true }
+opus = { version = "0.4.0", optional = true }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+hkdf = "0.12"
 eframe = { version = "0.34", default-features = false, features = ["default_fonts", "glow"] }
+
+[features]
+default = ["share-audio"]
+share-audio = ["dep:cpal", "dep:opus"]
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 portable-pty = "0.9"
@@ -103,6 +118,7 @@ windows = { version = "0.58", features = [
   "Win32_UI_Accessibility",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_System_Threading",
+  "Win32_System_LibraryLoader",
   "Win32_System_DataExchange",
   "Win32_System_Ole",
   "Win32_UI_HiDpi",
