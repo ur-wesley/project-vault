@@ -5804,6 +5804,7 @@ dependencies = [
  "walkdir",
  "window-vibrancy",
  "windows 0.58.0",
+ "windows-core 0.58.0",
  "windows-registry",
  "winreg 0.56.0",
  "x25519-dalek",
