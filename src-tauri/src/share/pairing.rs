@@ -385,23 +385,40 @@ fn finish_pick(state: &ShareState, sid: &str, accepted: bool) {
             })
             .unwrap_or_else(|_| "controlled".to_string());
         let peer = state.lock().ok().and_then(|inner| {
-            inner.pairing_sessions.get(sid).map(|s| TrustedPeer {
-                id: s.peer_fingerprint.clone(),
-                fingerprint: s.peer_fingerprint.clone(),
-                hostname: if s.peer_hostname.is_empty() { s.peer_ip.clone() } else { s.peer_hostname.clone() },
-                ip: s.peer_ip.clone(),
-                first_seen: net::now_ms(),
-                port: s.peer_port,
-                mouse_enabled: true,
-                keyboard_enabled: true,
-                clipboard_enabled: true,
-                audio_enabled: true,
-                layout_position: None,
-                addresses: vec![s.peer_ip.clone()],
-                role_at_pair: role_at_pair.clone(),
-                // Seed the live mode from the handshake advert; frames +
-                // mDNS keep it fresh afterwards.
-                peer_mode: ShareMode::normalize_peer_mode(&s.peer_mode),
+            inner.pairing_sessions.get(sid).map(|s| {
+                let mut addresses = inner
+                    .peers
+                    .iter()
+                    .find(|p| {
+                        (!s.peer_fingerprint.is_empty() && p.fingerprint == s.peer_fingerprint)
+                            || p.ip == s.peer_ip
+                    })
+                    .map(|p| p.addresses.clone())
+                    .unwrap_or_default();
+                if !s.peer_ip.is_empty() && !addresses.iter().any(|a| a == &s.peer_ip) {
+                    addresses.insert(0, s.peer_ip.clone());
+                }
+                if addresses.is_empty() && !s.peer_ip.is_empty() {
+                    addresses.push(s.peer_ip.clone());
+                }
+                TrustedPeer {
+                    id: s.peer_fingerprint.clone(),
+                    fingerprint: s.peer_fingerprint.clone(),
+                    hostname: if s.peer_hostname.is_empty() { s.peer_ip.clone() } else { s.peer_hostname.clone() },
+                    ip: s.peer_ip.clone(),
+                    first_seen: net::now_ms(),
+                    port: s.peer_port,
+                    mouse_enabled: true,
+                    keyboard_enabled: true,
+                    clipboard_enabled: true,
+                    audio_enabled: true,
+                    layout_position: None,
+                    addresses,
+                    role_at_pair: role_at_pair.clone(),
+                    // Seed the live mode from the handshake advert; frames +
+                    // mDNS keep it fresh afterwards.
+                    peer_mode: ShareMode::normalize_peer_mode(&s.peer_mode),
+                }
             })
         });
         if let Some(peer) = peer { trust_peer(state, peer); }
@@ -409,7 +426,13 @@ fn finish_pick(state: &ShareState, sid: &str, accepted: bool) {
             if let Some(s) = inner.pairing_sessions.get(sid) {
                 let pid = s.peer_fingerprint.clone();
                 if !inner.layout.contains_key(&pid) {
-                    inner.layout.insert(pid.clone(), crate::share::input::PeerEdge::Right);
+                    use crate::share::input::PeerEdge;
+                    let used: Vec<PeerEdge> = inner.layout.values().copied().collect();
+                    let next_edge = [PeerEdge::Right, PeerEdge::Left, PeerEdge::Above, PeerEdge::Below]
+                        .into_iter()
+                        .find(|e| !used.contains(e))
+                        .unwrap_or(PeerEdge::Right);
+                    inner.layout.insert(pid.clone(), next_edge);
                 }
                 let pos = inner.layout.get(&pid).map(|e| e.as_str().to_string());
                 if let Some(p) = inner.trusted_peers.iter_mut().find(|p| p.id == pid) {
@@ -423,6 +446,9 @@ fn finish_pick(state: &ShareState, sid: &str, accepted: bool) {
     }
     if let Ok(mut inner) = state.lock() {
         inner.pairing_sessions.remove(sid);
+    }
+    if accepted {
+        crate::share::store::persist_state(state);
     }
 }
 
@@ -493,14 +519,30 @@ fn sid_clone(t: &[u8]) -> String {
 /// This side becomes the PICKER: `share_pairing_codes`/`status` hand it
 /// the 3-option set (true + 2 decoys), never flagging which is true.
 pub async fn run_initiator(state: &ShareState, ip: &str, port: u16) -> Result<(String, [String; 3]), StableError> {
+    run_initiator_candidates(state, &[ip.to_string()], port).await
+}
+
+/// Initiator with multi-IP fallback: tries each candidate address with a short
+/// dial timeout when multiple addresses are present, persisting whichever IP worked.
+pub async fn run_initiator_candidates(
+    state: &ShareState,
+    candidates: &[String],
+    port: u16,
+) -> Result<(String, [String; 3]), StableError> {
     use std::net::IpAddr;
     use std::str::FromStr;
-    let clean = ip.trim();
-    IpAddr::from_str(clean).map_err(|_| fail("share pairing: invalid ip address"))?;
+    let valid: Vec<String> = candidates
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && IpAddr::from_str(s).is_ok())
+        .collect();
+    if valid.is_empty() {
+        return Err(fail("share pairing: invalid ip address"));
+    }
     if port == 0 {
         return Err(fail("share pairing: port must be 1-65535"));
     }
-    let key = format!("{}:{}", clean, port);
+    let key = format!("{}:{}", valid[0], port);
     check_rate(state, &key)?;
     sweep_pairing_sessions(state);
     // Best-effort listener: keeps us discoverable/answerable, but pairing
@@ -508,23 +550,48 @@ pub async fn run_initiator(state: &ShareState, ip: &str, port: u16) -> Result<(S
     {
         let local_port = state.lock()?.port;
         if let Err(e) = net::start_server((*state).clone(), local_port).await {
-            eprintln!("[share] pairing dial {}:{}: local listener unavailable ({}), continuing as dial-only", clean, port, e);
+            eprintln!("[share] pairing dial {}:{}: local listener unavailable ({}), continuing as dial-only", valid[0], port, e);
         } else {
             crate::share::discovery::sync_advertise(state);
         }
     }
     let actual_port = state.lock().map(|inner| inner.port).unwrap_or(0);
-    eprintln!("[share] pairing dial {}:{} (local server port {})", clean, port, actual_port);
     let (mut sk, pk) = keypair()?;
     let mut blind = [0u8; 16];
     rng_fill(&mut blind)?;
     let ours_c = commit(&pk, &blind);
-    let (mut stream, tls_fp) = net::connect_tofu(clean, port).await.map_err(|e| {
-        let local = state.lock().map(|inner| inner.port).unwrap_or(0);
-        eprintln!("[share] pairing dial {}:{} failed (local server port {}): {}", clean, port, local, e);
-        e
-    })?;
-    let our_fp = tls::ensure_identity(state)?.fingerprint.clone();
+    let our_id = tls::ensure_identity(state)?;
+    let our_fp = our_id.fingerprint.clone();
+
+    let per_ip_timeout = if valid.len() > 1 {
+        std::time::Duration::from_millis(2_500)
+    } else {
+        std::time::Duration::from_secs(net::CONNECT_TIMEOUT_SECS + 2)
+    };
+    let mut chosen: Option<(String, tokio_rustls::client::TlsStream<tokio::net::TcpStream>, String)> = None;
+    let mut last_err: Option<StableError> = None;
+    for cand in &valid {
+        eprintln!("[share] pairing dial {}:{} (local server port {})", cand, port, actual_port);
+        match tokio::time::timeout(per_ip_timeout, net::connect_tofu(cand, port, Some(&our_id))).await {
+            Ok(Ok((s, fp))) => {
+                chosen = Some((cand.clone(), s, fp));
+                break;
+            }
+            Ok(Err(e)) => {
+                eprintln!("[share] pairing dial {}:{} failed: {}", cand, port, e);
+                last_err = Some(e);
+            }
+            Err(_) => {
+                eprintln!("[share] pairing dial {}:{} timed out", cand, port);
+                last_err = Some(fail(format!("share pairing: connect to {}:{} timed out", cand, port)));
+            }
+        }
+    }
+    let (clean, mut stream, tls_fp) = match chosen {
+        Some(hit) => hit,
+        None => return Err(last_err.unwrap_or_else(|| fail("share pairing: connect failed"))),
+    };
+    crate::share::commands::remember_working_peer_ip(state, &tls_fp, &clean);
     let local_mode = local_pair_mode(state);
     let (device, our_port) = {
         let inner = state.lock()?;
@@ -546,22 +613,32 @@ pub async fn run_initiator(state: &ShareState, ip: &str, port: u16) -> Result<(S
     // Handshake done on this connection: `close_notify` before it drops so
     // the responder's next read (if any) sees a clean close.
     net::shutdown_stream(&mut stream).await;
-    agree(state, "initiator", &key, &ours_c, &theirs_c, &pk, &peer_pub, &mut sk, clean.to_string(), port, tls_fp, net::frame_field(&reply, "device"), &our_fp, &peer_mode)
+    agree(state, "initiator", &key, &ours_c, &theirs_c, &pk, &peer_pub, &mut sk, clean, port, tls_fp, net::frame_field(&reply, "device"), &our_fp, &peer_mode)
 }
 
 /// Responder: answer an inbound `pair-ca`, register the same session id,
-/// then close; the tap exchange arrives on fresh connections. Requires the
-/// local listener (we are answering inbound); rejects same-mode pairs.
-pub async fn run_responder<S>(state: &ShareState, stream: &mut S, addr: std::net::SocketAddr, first: &Value) -> Result<String, StableError>
+/// then close; the tap exchange arrives on fresh connections. Accepts
+/// `peer_port == 0` for dial-only initiators and verifies mTLS client cert
+/// SPKI when presented.
+pub async fn run_responder<S>(
+    state: &ShareState,
+    stream: &mut S,
+    addr: std::net::SocketAddr,
+    first: &Value,
+    authed_client_fp: Option<&str>,
+) -> Result<String, StableError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let theirs_c = arr32(unhex(&net::frame_field(first, "ca"), 32, "commitment")?);
-    let peer_fp = tls::normalize_fingerprint(&net::frame_field(first, "fp"))?;
-    let peer_port = first.get("port").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
-    if peer_port == 0 {
-        return Err(fail("share pairing: peer omitted its port"));
+    let claimed_fp = tls::normalize_fingerprint(&net::frame_field(first, "fp"))?;
+    if let Some(cert_fp) = authed_client_fp {
+        if cert_fp != claimed_fp {
+            return Err(fail("share pairing: peer certificate fingerprint mismatch"));
+        }
     }
+    let peer_fp = claimed_fp;
+    let peer_port = first.get("port").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
     let peer_mode = net::frame_field(first, "mode");
     let local_mode = local_pair_mode(state);
     check_complementary(local_mode, &peer_mode)?;
@@ -614,7 +691,8 @@ pub async fn run_pick(state: &ShareState, session_id: &str, picked: &str) -> Res
         s.local_pick = Some((norm.clone(), salt));
         (s.peer_ip.clone(), s.peer_port, s.peer_fingerprint.clone(), norm, true_code)
     };
-    let (mut stream, tls_fp) = net::connect_tofu(&peer_ip, peer_port).await.map_err(|e| {
+    let our_id = tls::ensure_identity(state).ok();
+    let (mut stream, tls_fp) = net::connect_tofu(&peer_ip, peer_port, our_id.as_deref()).await.map_err(|e| {
         eprintln!("[share] pairing pick dial {}:{} failed (sid {}): {}", peer_ip, peer_port, session_id, e);
         e
     })?;
@@ -642,9 +720,16 @@ pub async fn run_pick(state: &ShareState, session_id: &str, picked: &str) -> Res
             &diag_hash("ours", session_id, &norm),
             &diag_hash("peer", session_id, &peer_code));
     }
-    finish_pick(state, session_id, accepted);
     let done = json!({"kind": "pair-pick-done", "session": session_id, "accepted": accepted});
     let _ = net::write_frame(&mut stream, &done).await;
+    // Wait briefly for responder's pair-pick-done ACK so responder has ALREADY
+    // persisted trusted_peers before our client loop opens channel-hello!
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        net::read_frame(&mut stream),
+    )
+    .await;
+    finish_pick(state, session_id, accepted);
     net::shutdown_stream(&mut stream).await;
     Ok(accepted)
 }
@@ -700,84 +785,5 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sas_true_code_stable_decoys_differ_per_side() {
-        let fa = "v2:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let fb = "v2:sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        let t = transcript(&[1u8; 32], &[2u8; 32], &[3u8; 32], &[4u8; 32], fa, fb);
-        let true_a = derive_true_code(&[7u8; 32], &t).unwrap();
-        assert_eq!(true_a, derive_true_code(&[7u8; 32], &t).unwrap());
-        // Order-insensitive: swapped commit order derives the same true code.
-        let swapped = transcript(&[2u8; 32], &[1u8; 32], &[4u8; 32], &[3u8; 32], fb, fa);
-        assert_eq!(derive_true_code(&[7u8; 32], &swapped).unwrap(), true_a);
-        // Each side draws its own decoys around the same true code.
-        let (tcode, a) = derive_display_codes(&[7u8; 32], &t).unwrap();
-        let (_, b) = derive_display_codes(&[7u8; 32], &t).unwrap();
-        assert_eq!(tcode, true_a);
-        for side in [&a, &b] {
-            assert_eq!(side.len(), 3);
-            assert!(side.iter().any(|c| c == &true_a), "true code must be shown");
-            assert!(side[0] != side[1] && side[1] != side[2] && side[0] != side[2]);
-        }
-        // Channel binding: different TLS fingerprints derive a different true code.
-        let other = transcript(&[1u8; 32], &[2u8; 32], &[3u8; 32], &[4u8; 32], fa, "v2:sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
-        assert_ne!(derive_true_code(&[7u8; 32], &other).unwrap(), true_a);
-        // Tap commitment binds the normalized code, not the pill index.
-        let salt = [9u8; 32];
-        let c1 = pick_commit("sid", &norm_code(&true_a), &salt);
-        let c2 = pick_commit("sid", &norm_code(a.iter().find(|c| *c != &true_a).unwrap()), &salt);
-        assert_ne!(c1, c2);
-    }
-
-    #[test]
-    fn tap_compare_is_dash_insensitive() {
-        // Regression: the shower stores `true_code` as the `XXX-XXX` pill
-        // while both tap paths commit/compare digit-only codes. Committing
-        // the dashed pill (or comparing digits against it with `==`) could
-        // never match, so every correct tap failed.
-        let shown = "123-456".to_string();
-        let salt = [3u8; 32];
-        let true_norm = norm_code(&shown);
-        assert_eq!(true_norm, "123456");
-        // Shower commits normalized, picker verifies normalized: equal.
-        assert_eq!(
-            pick_commit("sid", &true_norm, &salt),
-            pick_commit("sid", "123456", &salt)
-        );
-        // Correct tap (digits or pill form) equals the normalized true code.
-        assert_eq!(norm_code("123456"), true_norm);
-        assert_eq!(norm_code("123-456"), true_norm);
-    }
-
-    #[test]
-    fn complementary_modes_accept_server_client() {
-        assert!(check_complementary(ShareMode::Server, "client").is_ok());
-        assert!(check_complementary(ShareMode::Client, "server").is_ok());
-        // Back-compat: an older peer that omits `mode` still pairs.
-        assert!(check_complementary(ShareMode::Server, "").is_ok());
-    }
-
-    #[test]
-    fn same_mode_pairing_rejected() {
-        for (local, peer) in [
-            (ShareMode::Server, "server"),
-            (ShareMode::Client, "client"),
-            (ShareMode::Server, "Server"),
-            (ShareMode::Client, " CLIENT "),
-        ] {
-            let err = check_complementary(local, peer).expect_err("same mode must reject");
-            assert!(err.to_string().contains("same mode"), "unexpected: {err}");
-        }
-    }
-
-    #[test]
-    fn complementary_helper_covers_unknown() {
-        assert!(ShareMode::complementary(ShareMode::Server, None));
-        assert!(ShareMode::complementary(ShareMode::Server, Some(ShareMode::Client)));
-        assert!(!ShareMode::complementary(ShareMode::Server, Some(ShareMode::Server)));
-        assert!(!ShareMode::complementary(ShareMode::Client, Some(ShareMode::Client)));
-    }
-}
+#[path = "pairing_tests.rs"]
+mod tests;

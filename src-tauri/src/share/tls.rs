@@ -1,6 +1,7 @@
 //! Share identity and pinning: self-signed ECDSA P-256 cert (rcgen),
-//! SHA256 SPKI fingerprints (`v2:sha256:<hex>`) and a pin-checking
-//! TLS verifier with real handshake-signature verification (ring).
+//! SHA256 SPKI fingerprints (`v2:sha256:<hex>`), pin-checking server TLS
+//! verifier (`PinVerifier`) and mTLS client cert verifier (`AnyValidClientCertVerifier`)
+//! with real handshake-signature verification (ring).
 
 use std::sync::Arc;
 
@@ -8,8 +9,9 @@ use rcgen::{CertificateParams, DnType, KeyPair, PublicKeyData, SanType, PKCS_ECD
 use ring::signature::ED25519 as RING_ED25519;
 use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_ASN1, ECDSA_P384_SHA384_ASN1};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::pki_types::CertificateDer;
-use rustls::{CertificateError, DigitallySignedStruct, Error as TlsError};
+use rustls::pki_types::{CertificateDer, UnixTime};
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::{CertificateError, DigitallySignedStruct, DistinguishedName, Error as TlsError};
 use x509_parser::certificate::X509Certificate;
 use x509_parser::prelude::FromDer;
 
@@ -42,10 +44,8 @@ pub fn generate_cert() -> Result<GeneratedCert, StableError> {
     let mut params =
         CertificateParams::new(vec!["vault-share".to_string(), "localhost".to_string()])
             .map_err(|e| fail("share cert params", e.to_string()))?;
-    // Loopback IP SANs so the cert is well-formed for IP dialers. The
-    // pinning verifiers check the SPKI fingerprint, not names, so the
-    // peer's LAN IP is deliberately NOT embedded (DHCP can change it and
-    // the pin stays valid regardless).
+    // ExtendedKeyUsage isn't restricted so the same self-signed cert can
+    // serve both server and client mTLS authentication cleanly.
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     params
         .subject_alt_names
@@ -100,22 +100,43 @@ pub fn normalize_fingerprint(input: &str) -> Result<String, StableError> {
     Ok(format!("{}{}", FINGERPRINT_PREFIX, hex))
 }
 
-/// Return the cached identity, generating it on first use.
+/// Return the cached (or persisted) identity, generating & saving on first use.
 pub fn ensure_identity(state: &ShareState) -> Result<Arc<ServerIdentity>, StableError> {
-    if let Some(id) = state.lock()?.identity.clone() {
-        return Ok(id);
+    let data_dir = {
+        let inner = state.lock()?;
+        if let Some(id) = inner.identity.clone() {
+            return Ok(id);
+        }
+        inner.data_dir.clone()
+    };
+    if let Some(ref dir) = data_dir {
+        if let Some(loaded) = crate::share::store::load_identity(dir) {
+            let id = Arc::new(loaded);
+            let mut inner = state.lock()?;
+            if let Some(existing) = inner.identity.clone() {
+                return Ok(existing);
+            }
+            inner.fingerprint = id.fingerprint.clone();
+            inner.identity = Some(id.clone());
+            return Ok(id);
+        }
     }
     let gen = generate_cert()?;
-    let mut inner = state.lock()?;
-    if let Some(id) = inner.identity.clone() {
-        return Ok(id);
-    }
     let id = Arc::new(ServerIdentity {
         cert_der: gen.cert_der,
         key_der: gen.key_der,
         fingerprint: gen.fingerprint.clone(),
     });
-    inner.fingerprint = gen.fingerprint;
+    if let Some(ref dir) = data_dir {
+        if let Err(e) = crate::share::store::save_identity(dir, &id) {
+            eprintln!("[share] save identity failed: {e}");
+        }
+    }
+    let mut inner = state.lock()?;
+    if let Some(existing) = inner.identity.clone() {
+        return Ok(existing);
+    }
+    inner.fingerprint = id.fingerprint.clone();
     inner.identity = Some(id.clone());
     Ok(id)
 }
@@ -145,7 +166,7 @@ impl ServerCertVerifier for PinVerifier {
         _intermediates: &[CertificateDer<'_>],
         _server_name: &rustls::pki_types::ServerName<'_>,
         _ocsp_response: &[u8],
-        _now: rustls::pki_types::UnixTime,
+        _now: UnixTime,
     ) -> Result<ServerCertVerified, TlsError> {
         let actual = spki_fingerprint_of_cert(end_entity.as_ref())
             .map_err(|_| TlsError::InvalidCertificate(CertificateError::BadEncoding))?;
@@ -177,9 +198,64 @@ impl ServerCertVerifier for PinVerifier {
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        use rustls::SignatureScheme::*;
-        vec![ECDSA_NISTP256_SHA256, ECDSA_NISTP384_SHA384, ED25519]
+        supported_schemes()
     }
+}
+
+/// mTLS client certificate verifier: requests a client certificate and
+/// cryptographically verifies the TLS handshake signature (`CertificateVerify`)
+/// against the cert's SPKI. Optional at TLS layer (`client_auth_mandatory = false`)
+/// so unauthenticated TOFU/presence flows still connect, while handlers gate all
+/// trusted commands strictly on the verified peer certificate SPKI fingerprint.
+#[derive(Debug, Clone, Default)]
+pub struct AnyValidClientCertVerifier;
+
+impl ClientCertVerifier for AnyValidClientCertVerifier {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &[]
+    }
+
+    fn client_auth_mandatory(&self) -> bool {
+        false
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _now: UnixTime,
+    ) -> Result<ClientCertVerified, TlsError> {
+        spki_fingerprint_of_cert(end_entity.as_ref())
+            .map(|_| ClientCertVerified::assertion())
+            .map_err(|_| TlsError::InvalidCertificate(CertificateError::BadEncoding))
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        verify_peer_signature(message, cert.as_ref(), dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        verify_peer_signature(message, cert.as_ref(), dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        supported_schemes()
+    }
+}
+
+fn supported_schemes() -> Vec<rustls::SignatureScheme> {
+    use rustls::SignatureScheme::*;
+    vec![ECDSA_NISTP256_SHA256, ECDSA_NISTP384_SHA384, ED25519]
 }
 
 pub(crate) fn verify_peer_signature(

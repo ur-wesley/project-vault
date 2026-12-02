@@ -54,42 +54,48 @@ pub struct DiscoveredPeer {
     pub addresses: Vec<String>,
 }
 
-/// Rank an IPv4 address for dial preference (lower wins): physical private
-/// LAN (`192.168/16`, `10/8`, `172.16/12`) first, Tailscale CGNAT
-/// (`100.64/10`) second, public third, link-local (`169.254/16`) last,
-/// loopback (`127/8`) only when it is the sole option (ranked worst so the
-/// picker hides it unless alone).
+/// Rank an IPv4 address for dial preference (lower wins):
+/// 0: Physical private LAN (`192.168/16`, `10/8`)
+/// 1: `172.16/12` (frequently Docker/WSL/Hyper-V virtual adapters on Windows)
+/// 2: Tailscale CGNAT (`100.64/10`)
+/// 3: Public IPv4
+/// 4: Link-local (`169.254/16`)
+/// 5: Loopback (`127/8`)
 pub fn rank_ipv4(octets: &[u8; 4]) -> u8 {
     if octets[0] == 127 {
-        return 4;
+        return 5;
     }
     if octets[0] == 169 && octets[1] == 254 {
-        return 3;
+        return 4;
     }
-    if octets[0] == 10
-        || (octets[0] == 192 && octets[1] == 168)
-        || (octets[0] == 172 && (16..=31).contains(&octets[1]))
-    {
+    if octets[0] == 10 || (octets[0] == 192 && octets[1] == 168) {
         return 0;
     }
-    if octets[0] == 100 && (64..=127).contains(&octets[1]) {
+    if octets[0] == 172 && (16..=31).contains(&octets[1]) {
         return 1;
     }
-    2
+    if octets[0] == 100 && (64..=127).contains(&octets[1]) {
+        return 2;
+    }
+    3
 }
 
 /// Rank any IP string for dial preference. IPv6 / unparseable sort as
-/// public (2); loopback names sort worst (4).
+/// public (3); loopback names sort worst (5).
 pub fn rank_ip_str(raw: &str) -> u8 {
     use std::net::IpAddr;
     use std::str::FromStr;
     let trimmed = raw.trim();
     if let Ok(IpAddr::V4(v4)) = IpAddr::from_str(trimmed) {
         rank_ipv4(&v4.octets())
-    } else if let Ok(IpAddr::V6(_)) = IpAddr::from_str(trimmed) {
-        2
+    } else if let Ok(IpAddr::V6(v6)) = IpAddr::from_str(trimmed) {
+        if v6.is_loopback() {
+            5
+        } else {
+            3
+        }
     } else {
-        2
+        3
     }
 }
 
@@ -504,15 +510,22 @@ mod tests {
     fn rank_orders_host_lan_first_loopback_last() {
         assert_eq!(rank_ipv4(&v4("192.168.1.20").octets()), 0);
         assert_eq!(rank_ipv4(&v4("10.0.0.5").octets()), 0);
-        assert_eq!(rank_ipv4(&v4("172.16.4.2").octets()), 0);
-        assert_eq!(rank_ipv4(&v4("172.31.255.1").octets()), 0);
+        // 172.16-31/12 often belongs to WSL/Docker/Hyper-V virtual NICs -> below 192.168/10.
+        assert_eq!(rank_ipv4(&v4("172.16.4.2").octets()), 1);
+        assert_eq!(rank_ipv4(&v4("172.31.255.1").octets()), 1);
         // 172.32.x is public, not private.
-        assert_eq!(rank_ipv4(&v4("172.32.0.1").octets()), 2);
-        assert_eq!(rank_ipv4(&v4("100.64.0.7").octets()), 1);
-        assert_eq!(rank_ipv4(&v4("100.127.9.9").octets()), 1);
-        assert_eq!(rank_ipv4(&v4("8.8.8.8").octets()), 2);
-        assert_eq!(rank_ipv4(&v4("169.254.10.20").octets()), 3);
-        assert_eq!(rank_ipv4(&v4("127.0.0.1").octets()), 4);
+        assert_eq!(rank_ipv4(&v4("172.32.0.1").octets()), 3);
+        assert_eq!(rank_ipv4(&v4("100.64.0.7").octets()), 2);
+        assert_eq!(rank_ipv4(&v4("100.127.9.9").octets()), 2);
+        assert_eq!(rank_ipv4(&v4("8.8.8.8").octets()), 3);
+        assert_eq!(rank_ipv4(&v4("169.254.10.20").octets()), 4);
+        assert_eq!(rank_ipv4(&v4("127.0.0.1").octets()), 5);
+    }
+
+    #[test]
+    fn physical_lan_beats_virtual_172_adapter() {
+        let addrs = vec![v4("172.24.16.1"), v4("192.168.1.20")];
+        assert_eq!(pick_best_v4(&addrs), Some(v4("192.168.1.20")));
     }
 
     #[test]

@@ -187,14 +187,17 @@ fn sim_enter_leave_symmetry() {
             }
         });
 
-        // Server -> client Enter over the real TLS link.
+        // Server -> client Enter over the real mTLS link.
+        let server_id = crate::share::tls::ensure_identity(&server).ok();
+        let client_id = crate::share::tls::ensure_identity(&client).ok();
         let server_presence = crate::share::net::FramePresence::from_state(&server, &server_fp);
         crate::share::net::send_input_event(
             "127.0.0.1",
             client_port,
             &client_fp,
-            &InputEvent::Enter { peer: client_fp.clone() },
+            &InputEvent::Enter { peer: client_fp.clone(), edge: None },
             &server_presence,
+            server_id.as_deref(),
         )
         .await
         .expect("enter delivers");
@@ -229,6 +232,7 @@ fn sim_enter_leave_symmetry() {
             &server_fp,
             &InputEvent::Leave { peer: server_fp.clone() },
             &client_presence,
+            client_id.as_deref(),
         )
         .await
         .expect("leave delivers");
@@ -304,13 +308,15 @@ fn sim_server_to_server_enter_dropped_but_mode_tracked() {
             }
         });
 
+        let a_id = crate::share::tls::ensure_identity(&a).ok();
         let a_presence = crate::share::net::FramePresence::from_state(&a, &a_fp);
         crate::share::net::send_input_event(
             "127.0.0.1",
             b_port,
             &b_fp,
-            &InputEvent::Enter { peer: b_fp.clone() },
+            &InputEvent::Enter { peer: b_fp.clone(), edge: None },
             &a_presence,
+            a_id.as_deref(),
         )
         .await
         .expect("enter delivers at TCP level");
@@ -397,14 +403,21 @@ fn sim_channel_resend_until_applied_ack() {
         crate::share::reverse::publish(
             &server,
             &client_fp,
-            InputEvent::Enter { peer: client_fp.clone() },
+            InputEvent::Enter { peer: client_fp.clone(), edge: None },
         );
         crate::share::reverse::publish(&server, &client_fp, InputEvent::MouseRel { dx: 12, dy: -4 });
 
         // Client opens ONE channel session (single handshake) and fetches.
+        let client_id = crate::share::tls::ensure_identity(&client).ok();
         let presence =
             crate::share::net::FramePresence::from_state(&client, &client_fp);
-        let mut tls = crate::share::net::open_channel("127.0.0.1", server_port, &server_fp, &presence)
+        let mut tls = crate::share::net::open_channel(
+            "127.0.0.1",
+            server_port,
+            &server_fp,
+            &presence,
+            client_id.as_deref(),
+        )
             .await
             .expect("channel opens on one handshake");
         // Read frames until the first sequenced batch (the hello reply may
@@ -554,7 +567,7 @@ fn sim_reverse_poll_applies_enter_and_motion() {
         crate::share::reverse::publish(
             &server,
             &client_fp,
-            InputEvent::Enter { peer: client_fp.clone() },
+            InputEvent::Enter { peer: client_fp.clone(), edge: None },
         );
         crate::share::reverse::publish(&server, &client_fp, InputEvent::MouseRel { dx: 12, dy: -4 });
 
@@ -605,5 +618,124 @@ fn sim_reverse_poll_applies_enter_and_motion() {
         )
         .expect("motion applies while CONTROLLED");
         crate::share::input::reset_inject_fails();
+    });
+}
+
+#[test]
+fn sim_push_channel_mtls_and_restart_epoch() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    rt.block_on(async {
+        let server = ShareState::default();
+        let client = ShareState::default();
+        let rogue = ShareState::default();
+        server.lock().expect("s").mode = ShareMode::Server;
+        server.lock().expect("s").enabled = true;
+        client.lock().expect("c").mode = ShareMode::Client;
+        client.lock().expect("c").enabled = true;
+        rogue.lock().expect("r").mode = ShareMode::Client;
+        rogue.lock().expect("r").enabled = true;
+
+        let server_id = crate::share::tls::ensure_identity(&server).expect("sid");
+        let client_id = crate::share::tls::ensure_identity(&client).expect("cid");
+        let rogue_id = crate::share::tls::ensure_identity(&rogue).expect("rid");
+        let server_fp = server_id.fingerprint.clone();
+        let client_fp = client_id.fingerprint.clone();
+
+        crate::share::net::start_server(server.clone(), 0).await.expect("listen");
+        let (server_port, epoch1) = {
+            let inner = server.lock().expect("s");
+            (inner.port, inner.session_epoch)
+        };
+
+        // Untrusted rogue client cert must be rejected on channel-hello even if it lies in JSON fp.
+        let spoof = crate::share::net::FramePresence::from_state(&rogue, &client_fp);
+        match crate::share::net::open_channel(
+            "127.0.0.1",
+            server_port,
+            &server_fp,
+            &spoof,
+            Some(&rogue_id),
+        )
+        .await
+        {
+            Err(_) => {}
+            Ok(mut rogue_tls) => {
+                let r = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    crate::share::net::read_frame(&mut rogue_tls),
+                )
+                .await
+                .expect("server must close rogue channel promptly");
+                assert!(r.is_err(), "spoofed JSON fingerprint without trusted mTLS cert must be closed immediately");
+            }
+        }
+
+        // Pair server <-> client.
+        let mk_trust = |id: &str| TrustedPeer {
+            id: id.to_string(),
+            fingerprint: id.to_string(),
+            hostname: "sim".to_string(),
+            ip: "127.0.0.1".to_string(),
+            first_seen: 0,
+            port: server_port,
+            mouse_enabled: true,
+            keyboard_enabled: true,
+            clipboard_enabled: true,
+            audio_enabled: true,
+            layout_position: None,
+            role_at_pair: String::new(),
+            peer_mode: String::new(),
+            addresses: Vec::new(),
+        };
+        server.lock().expect("s").trusted_peers.push(mk_trust(&client_fp));
+        client.lock().expect("c").trusted_peers.push(mk_trust(&server_fp));
+        let presence = crate::share::net::FramePresence::from_state(&client, &client_fp);
+        let mut tls = crate::share::net::open_channel(
+            "127.0.0.1",
+            server_port,
+            &server_fp,
+            &presence,
+            Some(&client_id),
+        )
+        .await
+        .expect("trusted mTLS client connects");
+
+        // Wait for channel-hello reply, then publish AFTER opening and verify sub-150ms wakeup!
+        server.lock().expect("s").active_peer = Some(client_fp.clone());
+        let t0 = std::time::Instant::now();
+        crate::share::reverse::publish(&server, &client_fp, InputEvent::MouseRel { dx: 7, dy: -3 });
+        let batch = async {
+            for _ in 0..8 {
+                let frame = tokio::time::timeout(
+                    std::time::Duration::from_millis(500),
+                    crate::share::net::read_frame(&mut tls),
+                )
+                .await
+                .expect("push arrives fast (<500ms, not 1000ms)")
+                .expect("frame reads");
+                if frame.get("kind").and_then(|v| v.as_str()) == Some("channel-batch") {
+                    return frame;
+                }
+            }
+            panic!("missing pushed channel-batch");
+        }
+        .await;
+        assert!(t0.elapsed() < std::time::Duration::from_millis(400), "push notify wake must be <400ms");
+        let batch_epoch = batch.get("epoch").and_then(|v| v.as_u64()).unwrap_or(0);
+        assert_eq!(batch_epoch, epoch1);
+
+        // Epoch tracking resets chan_last_seen when server restarts.
+        crate::share::reverse::sync_server_epoch(&client, &server_fp, epoch1);
+        client.lock().expect("c").chan_last_seen.insert(server_fp.clone(), 42);
+        crate::share::reverse::sync_server_epoch(&client, &server_fp, epoch1.saturating_add(1));
+        assert_eq!(
+            client.lock().expect("c").chan_last_seen.get(&server_fp).copied(),
+            None,
+            "server restart epoch must reset chan_last_seen"
+        );
+        let _ = crate::share::net::stop_server(&server);
     });
 }

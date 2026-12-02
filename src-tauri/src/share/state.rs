@@ -131,7 +131,10 @@ pub fn leave_old_first_events(current: Option<&str>, next: &str) -> Vec<InputEve
         out.push(InputEvent::Leave { peer: old });
     }
     if !next.trim().is_empty() {
-        out.push(InputEvent::Enter { peer: next.trim().to_string() });
+        out.push(InputEvent::Enter {
+            peer: next.trim().to_string(),
+            edge: None,
+        });
     }
     out
 }
@@ -424,11 +427,28 @@ pub struct ShareInner {
     pub device_name: String,
     pub peers: Vec<PeerInfo>,
     pub fingerprint: String,
-    /// In-memory TLS identity (cert + key). Generated on first use,
-    /// never written to disk for now.
+    /// App data dir for persisting TLS identity + trusted peers + settings.
+    pub data_dir: Option<std::path::PathBuf>,
+    /// In-memory + persisted TLS identity (cert + key).
     pub identity: Option<Arc<ServerIdentity>>,
     pub server_running: Arc<AtomicBool>,
     pub server_stop: Arc<AtomicBool>,
+    /// Per-instance server shutdown trigger (never process-global).
+    pub server_shutdown: Option<tokio::sync::watch::Sender<bool>>,
+    /// Monotonic server generation to prevent an old stopped accept loop
+    /// from clearing `server_running` after a new server binds.
+    pub server_gen: u64,
+    /// Per-session epoch stamped onto channel frames so clients reset
+    /// sequence tracking cleanly on server restart.
+    pub session_epoch: u64,
+    /// True once Win32 `SendInput` hits UIPI (`ERROR_ACCESS_DENIED`) against
+    /// an elevated foreground window on this client.
+    pub uipi_blocked: bool,
+    /// Per-peer `tokio::sync::Notify` woken on `publish` / `request_control`
+    /// for sub-ms push over the persistent mTLS channel.
+    pub chan_notify: HashMap<String, Arc<tokio::sync::Notify>>,
+    /// Per-peer clipboard content hash last pushed/applied (auto-sync echo suppression).
+    pub clipboard_last_hash: Option<String>,
     /// Fingerprint-pinned devices that completed 1-of-3 pairing.
     pub trusted_peers: Vec<TrustedPeer>,
     /// In-progress pairings by transcript-derived session id.
@@ -530,16 +550,22 @@ impl Default for ShareInner {
         Self {
             enabled: false,
             mode: ShareMode::Off,
-            // 0 = OS-assigned random port on next start (read back from the
-            // bound listener). `DEFAULT_SHARE_PORT` stays the fallback when a
-            // random bind fails and the default for manual peers.
-            port: 0,
+            // Stable default port (24800, configurable) with fallback to random
+            // if occupied.
+            port: DEFAULT_SHARE_PORT,
             device_name: default_device_name(),
             peers: Vec::new(),
             fingerprint: String::new(),
+            data_dir: None,
             identity: None,
             server_running: Arc::new(AtomicBool::new(false)),
             server_stop: Arc::new(AtomicBool::new(false)),
+            server_shutdown: None,
+            server_gen: 0,
+            session_epoch: 1,
+            uipi_blocked: false,
+            chan_notify: HashMap::new(),
+            clipboard_last_hash: None,
             trusted_peers: Vec::new(),
             pairing_sessions: HashMap::new(),
             pairing_attempts: HashMap::new(),
@@ -680,191 +706,5 @@ fn default_true() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalize_peer_mode_keeps_server_client_only() {
-        assert_eq!(ShareMode::normalize_peer_mode("server"), "server");
-        assert_eq!(ShareMode::normalize_peer_mode(" Client "), "client");
-        assert_eq!(ShareMode::normalize_peer_mode(""), "");
-        assert_eq!(ShareMode::normalize_peer_mode("off"), "");
-        // Discovery classifiers are never modes.
-        for classifier in ["lan", "manual", "untrusted", "peer", "controller", "controlled"] {
-            assert_eq!(
-                ShareMode::normalize_peer_mode(classifier),
-                "",
-                "{classifier} must not parse as a mode"
-            );
-        }
-    }
-
-    #[test]
-    fn client_dial_lock_rejects_server_only_pairing_exempt() {
-        // Direction lock (issue 5): server browses/dials nothing (pairing
-        // itself stays dial-either-way at the call site, so this gate only
-        // guards browse + manual-probe dials).
-        assert!(ShareMode::client_dial_block_reason(ShareMode::Server).is_some());
-        assert_eq!(ShareMode::client_dial_block_reason(ShareMode::Client), None);
-        assert_eq!(ShareMode::client_dial_block_reason(ShareMode::Off), None);
-        let reason = ShareMode::client_dial_block_reason(ShareMode::Server).expect("server rejects");
-        assert!(reason.contains("pairing"), "reject reason names the pairing exemption: {reason}");
-    }
-
-    fn peer_with_mode(mode: &str) -> PeerInfo {
-        PeerInfo {
-            id: "fp-aaa".to_string(),
-            hostname: "client-pc".to_string(),
-            ip: "192.168.1.20".to_string(),
-            fingerprint: "fp-aaa".to_string(),
-            role: "lan".to_string(),
-            peer_mode: mode.to_string(),
-            last_seen: 0,
-            discovered_at: 0,
-            port: DEFAULT_SHARE_PORT,
-            mouse_enabled: true,
-            keyboard_enabled: true,
-            clipboard_enabled: true,
-            audio_enabled: true,
-            layout_position: None,
-            addresses: vec!["192.168.1.20".to_string()],
-        }
-    }
-
-    #[test]
-    fn peer_mode_serializes_as_peer_mode_and_reads_aliases() {
-        let value = serde_json::to_value(peer_with_mode("client")).expect("serialize");
-        assert_eq!(value.get("peerMode").and_then(|v| v.as_str()), Some("client"));
-        // `role` (discovery classifier) is untouched by the mode field.
-        assert_eq!(value.get("role").and_then(|v| v.as_str()), Some("lan"));
-        for raw in [
-            serde_json::json!({"peerMode": "server"}),
-            serde_json::json!({"peer_mode": "server"}),
-            serde_json::json!({"mode": "server"}),
-        ] {
-            let mut full = serde_json::to_value(peer_with_mode("")).expect("serialize");
-            let obj = full.as_object_mut().expect("object");
-            // Swap the wire key for the alias variant (both present would
-            // be a duplicate field, not a merge).
-            obj.remove("peerMode");
-            for (k, v) in raw.as_object().expect("object") {
-                obj.insert(k.clone(), v.clone());
-            }
-            let back: PeerInfo = serde_json::from_value(full).expect("deserialize");
-            assert_eq!(back.peer_mode, "server");
-        }
-        // Older peers omit the field entirely: unknown, never a conflict.
-        let legacy: PeerInfo = serde_json::from_value(serde_json::to_value(peer_with_mode("")).expect("serialize"))
-            .expect("deserialize");
-        assert_eq!(legacy.peer_mode, "");
-    }
-
-    #[test]
-    fn server_phase_moves_only_on_ack_or_leave() {
-        // Local -> Entering on optimistic claim (no ack yet).
-        assert_eq!(
-            server_phase_for(Some("peer"), false, false),
-            ServerOwnership::Entering { peer: "peer".to_string() }
-        );
-        // Entering -> Away ONLY on applied-ack, never on send.
-        assert_eq!(
-            server_phase_for(Some("peer"), true, false),
-            ServerOwnership::Away { peer: "peer".to_string() }
-        );
-        // Away -> Leaving on Leave (queued, ack in flight).
-        assert_eq!(
-            server_phase_for(Some("peer"), true, true),
-            ServerOwnership::Leaving { peer: "peer".to_string() }
-        );
-        // Leaving resolves to Local once the holder clears.
-        assert_eq!(server_phase_for(None, false, false), ServerOwnership::Local);
-        // A bare Leave with no holder is still Leaving until it acks.
-        assert!(server_phase_for(None, false, true).holder().is_none()
-            || matches!(server_phase_for(None, false, true), ServerOwnership::Leaving { .. }));
-    }
-
-    #[test]
-    fn client_phase_moves_only_on_enter_or_leave() {
-        assert_eq!(client_phase_for(None, false, false), ClientOwnership::Live);
-        assert_eq!(
-            client_phase_for(Some("srv"), true, false),
-            ClientOwnership::Entering { controller: "srv".to_string() }
-        );
-        assert_eq!(
-            client_phase_for(Some("srv"), false, false),
-            ClientOwnership::Controlled { controller: "srv".to_string() }
-        );
-        assert_eq!(
-            client_phase_for(Some("srv"), false, true),
-            ClientOwnership::Leaving { controller: "srv".to_string() }
-        );
-    }
-
-    #[test]
-    fn second_enter_is_ignored_leave_old_first_ordered() {
-        // Single-holder resolve: held + different challenger => ignore.
-        assert!(!accept_inbound_enter(Some("a"), "b"));
-        // Same holder re-Enter is idempotent (no steal, no dup claim).
-        assert!(accept_inbound_enter(Some("a"), "a"));
-        assert!(accept_inbound_enter(None, "b"));
-        assert!(!accept_inbound_enter(Some("a"), ""));
-        // Leave-old-first: switching peers leaves the old one first.
-        assert_eq!(leave_old_first(Some("a"), "b"), Some("a".to_string()));
-        assert_eq!(leave_old_first(Some("a"), "a"), None);
-        assert_eq!(leave_old_first(None, "b"), None);
-        assert_eq!(leave_old_first(Some("a"), ""), None);
-        // Ordered events: Leave(old) BEFORE Enter(new).
-        let evs = leave_old_first_events(Some("a"), "b");
-        assert_eq!(evs.len(), 2);
-        assert!(matches!(&evs[0], crate::share::input::InputEvent::Leave { peer } if peer == "a"));
-        assert!(matches!(&evs[1], crate::share::input::InputEvent::Enter { peer } if peer == "b"));
-        let same = leave_old_first_events(Some("a"), "a");
-        assert_eq!(same.len(), 1);
-    }
-
-    #[test]
-    fn single_holder_never_dual_suppresses() {
-        assert!(single_holder_ok(None, None));
-        assert!(single_holder_ok(Some("a"), None));
-        assert!(single_holder_ok(None, Some("a")));
-        assert!(single_holder_ok(Some("a"), Some("a")));
-        // Server Away to A while client Controlled by B: both frozen, each
-        // waiting on the other — the shape that froze both machines.
-        assert!(!single_holder_ok(Some("a"), Some("b")));
-    }
-
-    #[test]
-    fn cooldown_and_antiflap_gate_automatic_enter() {
-        assert!(cooldown_blocks(&Some(("p".to_string(), 2000)), "p", 1999));
-        assert!(!cooldown_blocks(&Some(("p".to_string(), 2000)), "p", 2000));
-        assert!(!cooldown_blocks(&Some(("other".to_string(), 9999)), "p", 1000));
-        assert!(!cooldown_blocks(&None, "p", 1000));
-        assert!(antiflap_blocks(Some(1000), 1000 + OWNERSHIP_ANTIFLAP_MS - 1));
-        assert!(!antiflap_blocks(Some(1000), 1000 + OWNERSHIP_ANTIFLAP_MS));
-        assert!(!antiflap_blocks(None, 9999));
-    }
-
-    #[test]
-    fn force_reset_drops_holder_and_cooldown_leave_arms_both() {
-        let mut inner = ShareInner::default();
-        inner.active_peer = Some("a".to_string());
-        inner.controlled_by = Some("a".to_string());
-        inner.control_cooldown = Some(("a".to_string(), 9999));
-        inner.force_reset_ownership();
-        assert!(inner.active_peer.is_none());
-        assert!(inner.controlled_by.is_none());
-        assert!(inner.control_cooldown.is_none());
-
-        let mut inner = ShareInner::default();
-        inner.active_peer = Some("a".to_string());
-        inner.controlled_by = Some("a".to_string());
-        inner.note_ownership_leave("a", 5000);
-        assert!(inner.active_peer.is_none());
-        assert!(inner.controlled_by.is_none());
-        let (id, until) = inner.control_cooldown.clone().expect("leave arms cooldown");
-        assert_eq!(id, "a");
-        assert_eq!(until, 5000 + CONTROL_COOLDOWN_MS);
-        assert_eq!(inner.ownership_last_leave_ms.get("a"), Some(&5000));
-        assert!(antiflap_blocks(inner.ownership_last_leave_ms.get("a").copied(), 5000 + 1));
-    }
-}
+#[path = "state_tests.rs"]
+mod tests;
