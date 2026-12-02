@@ -1,6 +1,6 @@
 [package]
 name = "project-vault"
-version = "0.10.6"
+version = "0.12.0"
 description = "Steam for dev Projects!"
 authors = ["Wesley"]
 edition = "2021"

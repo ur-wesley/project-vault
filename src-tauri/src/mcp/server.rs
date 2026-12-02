@@ -261,7 +261,7 @@ async fn handle_connection(
             let auth = state.0.auth_enabled.load(Ordering::SeqCst);
             let status_json = json!({
                 "name": "project-vault-mcp",
-                "version": "0.10.6",
+                "version": env!("CARGO_PKG_VERSION"),
                 "status": "running",
                 "port": port,
                 "authEnabled": auth,
@@ -481,7 +481,7 @@ async fn process_mcp_request(
                 },
                 server_info: ServerInfo {
                     name: "project-vault-mcp".to_string(),
-                    version: "0.10.6".to_string(),
+                    version: env!("CARGO_PKG_VERSION").to_string(),
                 },
                 instructions: Some(
                     "Project Vault MCP Server allows you to explore projects, inspect git status, read project tasks, and manage issues.".to_string(),
