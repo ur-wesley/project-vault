@@ -1,7 +1,17 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import { clearMarkdownCache, renderMarkdownHtml, renderMarkdownUnsafeHtml } from "./markdown";
+
+// happy-dom 20.x omits Response.prototype.bytes(), which shiki >= 4.6 calls
+// when loading its inlined Oniguruma WASM module.
+beforeAll(() => {
+  if (typeof Response.prototype.bytes !== "function") {
+    Response.prototype.bytes = async function bytes() {
+      return new Uint8Array(await this.arrayBuffer());
+    };
+  }
+});
 
 describe("renderMarkdownUnsafeHtml (unified pipeline)", () => {
   it("slugs heading ids for anchor navigation", async () => {

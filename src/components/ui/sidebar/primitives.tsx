@@ -150,7 +150,9 @@ export const SidebarTrigger = <T extends ValidComponent = "button">(
   );
 };
 
-export const SidebarRail: Component<ComponentProps<"button">> = (props) => {
+export const SidebarRail: Component<
+  Omit<ComponentProps<"button">, "type"> & { type?: "button" | "reset" | "submit" }
+> = (props) => {
   const [local, others] = splitProps(props, ["class"]);
   const { toggleSidebar } = useSidebar();
   const { t } = useI18n();
