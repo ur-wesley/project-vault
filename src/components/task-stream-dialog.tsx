@@ -1,7 +1,7 @@
 import { FitAddon, Terminal } from "ghostty-web";
 import { Show, createEffect, createSignal, on, onCleanup } from "solid-js";
 
-import { ensureGhosttyReady } from "~/lib/ghostty-init";
+import { createGhosttyInstance, TERMINAL_THEME } from "~/lib/ghostty-init";
 import { asString } from "~/lib/guards";
 import { stableErrorMessage } from "~/lib/invoke-error";
 
@@ -85,19 +85,15 @@ function TaskStreamTerminal(props: { sessionId: string; active: boolean }) {
 
     void (async () => {
       try {
-        // ensureGhosttyReady() resets initPromise on failure, so a retry reloads WASM.
-        await ensureGhosttyReady();
+        const ghostty = await createGhosttyInstance();
         if (cancelled) return;
 
         term = new Terminal({
+          ghostty,
           cursorBlink: true,
           fontFamily: "ui-monospace, Consolas, monospace",
           fontSize: 12,
-          theme: {
-            background: "#111111",
-            foreground: "#D4D4D4",
-            cursor: "#FF5F5F",
-          },
+          theme: TERMINAL_THEME,
         });
         fit = new FitAddon();
         term.loadAddon(fit);
