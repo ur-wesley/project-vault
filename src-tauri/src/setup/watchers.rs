@@ -30,4 +30,8 @@ pub fn start_watchers(app: &mut tauri::App, handle: &tauri::AppHandle) {
 
     crate::search::background::start_background_scanner(handle.clone(), 15);
     crate::clipboard_history::start_watcher(handle.clone());
+    if let Ok(app_dir) = handle.path().app_data_dir() {
+        let share_state = app.state::<crate::share::ShareState>().inner().clone();
+        crate::share::init_and_autostart(app_dir, share_state);
+    }
 }
