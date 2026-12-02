@@ -24,6 +24,7 @@ export * as screenshot from "./screenshot";
 export * as search from "./search";
 export * as sessions from "./sessions";
 export * as settings from "./settings";
+export * as share from "./share";
 export * as tasks from "./tasks";
 export * as templates from "./templates";
 export * as terminal from "./terminal";

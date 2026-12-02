@@ -1,59 +1,24 @@
 import {
   For,
   Show,
-  createEffect,
   createSignal,
   createResource,
-  on,
   type Component,
 } from "solid-js";
-import { useKeyDownList } from "@solid-primitives/keyboard";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "~/components/ui/button";
+import { HotkeyRecorder } from "~/components/HotkeyRecorder";
 import {
   DEFAULT_SHORTCUTS,
   SHORTCUT_ACTION_LABEL_KEYS,
+  findShortcutConflicts,
   saveShortcutRegistry,
-  formatShortcut,
   isGlobalHotkeyAction,
   type ShortcutAction,
 } from "~/lib/shortcut-registry";
 import { useShortcuts } from "~/lib/shortcut-context";
 import { useI18n } from "~/lib/i18n-context";
 import { settingElementId } from "../lib/settings-index";
-
-function normalizeKey(key: string): string {
-  const lower = key.toLowerCase();
-  if (lower === "control") return "Control";
-  if (lower === "alt") return "Alt";
-  if (lower === "shift") return "Shift";
-  if (lower === "meta") return "Meta";
-  if (key.length === 1) return key.toLowerCase();
-  const specialMap: Record<string, string> = {
-    escape: "Escape",
-    enter: "Enter",
-    tab: "Tab",
-    backspace: "Backspace",
-    delete: "Delete",
-    arrowup: "ArrowUp",
-    arrowdown: "ArrowDown",
-    arrowleft: "ArrowLeft",
-    arrowright: "ArrowRight",
-    space: " ",
-    pageup: "PageUp",
-    pagedown: "PageDown",
-    home: "Home",
-    end: "End",
-    insert: "Insert",
-    capslock: "CapsLock",
-    numlock: "NumLock",
-    scrolllock: "ScrollLock",
-    pause: "Pause",
-    printscreen: "PrintScreen",
-    contextmenu: "ContextMenu",
-  };
-  return specialMap[lower] ?? key.charAt(0).toUpperCase() + key.slice(1).toLowerCase();
-}
 
 interface ShortcutsSettingsTabProps {
   t: (key: string) => string;
@@ -77,12 +42,6 @@ interface ShortcutRow {
 export const ShortcutsSettingsTab: Component<ShortcutsSettingsTabProps> = (props) => {
   const shortcuts = useShortcuts();
   const { locale } = useI18n();
-  const keysHeld = useKeyDownList();
-  // eslint-disable-next-line no-unassigned-vars -- Solid ref pattern
-  let recordingRef: HTMLDivElement | undefined;
-  const [editing, setEditing] = createSignal<string | null>(null);
-  const [recordingKeys, setRecordingKeys] = createSignal<string[]>([]);
-  const [peakKeys, setPeakKeys] = createSignal<string[]>([]);
   const [busy, setBusy] = createSignal(false);
 
   const [pluginCommands] = createResource(async () => {
@@ -142,7 +101,12 @@ export const ShortcutsSettingsTab: Component<ShortcutsSettingsTabProps> = (props
     const list: ShortcutRow[] = [];
     const all = shortcuts.bindings();
 
-    const globalActions: ShortcutAction[] = ["screenshot:capture", "clipboard-history:open"];
+    const globalActions: ShortcutAction[] = [
+      "screenshot:capture",
+      "clipboard-history:open",
+      "share:pause-toggle",
+      "share:release",
+    ];
     for (const action of globalActions) {
       const labelKey = SHORTCUT_ACTION_LABEL_KEYS[action];
       list.push({
@@ -179,24 +143,21 @@ export const ShortcutsSettingsTab: Component<ShortcutsSettingsTabProps> = (props
     return list;
   };
 
-  createEffect(() => {
-    if (editing()) {
-      setTimeout(() => recordingRef?.focus(), 0);
-    }
-  });
+  /** Conflicting action ids per action (same binding, another action). */
+  const conflicts = () => findShortcutConflicts(shortcuts.bindings());
 
-  const startRecording = (action: string) => {
-    shortcuts.setRecording(true);
-    setEditing(action);
-    setRecordingKeys([]);
-    setPeakKeys([]);
-  };
-
-  const stopRecording = () => {
-    shortcuts.setRecording(false);
-    setEditing(null);
-    setRecordingKeys([]);
-    setPeakKeys([]);
+  const conflictWarning = (row: ShortcutRow): string | null => {
+    const others = conflicts()[row.action] ?? [];
+    if (others.length === 0) return null;
+    const names = others.map((action) => {
+      const labelKey = SHORTCUT_ACTION_LABEL_KEYS[action as ShortcutAction];
+      if (labelKey) return props.t(labelKey) ?? action;
+      const cmds = pluginCommands() || [];
+      const hit = cmds.find((c) => `plugin:${c.pluginId}:${c.id}` === action);
+      if (hit) return getPluginCommandLabel(hit);
+      return action;
+    });
+    return `${props.t("settings.shortcutsConflict")}: ${names.join(", ")}`;
   };
 
   const saveBinding = async (action: string, keys: string[]) => {
@@ -207,7 +168,6 @@ export const ShortcutsSettingsTab: Component<ShortcutsSettingsTabProps> = (props
       shortcuts.reload();
     } finally {
       setBusy(false);
-      stopRecording();
     }
   };
 
@@ -231,77 +191,23 @@ export const ShortcutsSettingsTab: Component<ShortcutsSettingsTabProps> = (props
     }
   };
 
-  createEffect(
-    on(keysHeld, (current, prev) => {
-      if (!editing()) return;
-
-      if (current.length > 0) {
-        const normalized = current.map(normalizeKey);
-        setRecordingKeys(normalized);
-        setPeakKeys((prevPeak) => {
-          if (normalized.length > prevPeak.length) return normalized;
-          return prevPeak;
-        });
-      } else if ((prev?.length ?? 0) > 0) {
-        const final = peakKeys();
-        if (final.length === 1 && final[0] === "Escape") {
-          stopRecording();
-        } else if (final.length === 1 && (final[0] === "Backspace" || final[0] === "Delete")) {
-          void saveBinding(editing()!, []);
-        } else if (final.length > 0) {
-          void saveBinding(editing()!, final);
-        } else {
-          stopRecording();
-        }
-      }
-    }),
-  );
-
   const renderRow = (row: ShortcutRow) => (
     <div
       id={settingElementId(`shortcut-${row.action.replace(/:/g, "-")}`)}
-      class="flex items-center justify-between px-4 py-3 border-b last:border-b-0"
+      class="flex items-center justify-between gap-4 px-4 py-3 border-b last:border-b-0"
     >
       <span class="text-sm">{row.label}</span>
-      <Show
-        when={editing() === row.action}
-        fallback={
-          <div class="flex items-center gap-1">
-            <button
-              type="button"
-              disabled={busy()}
-              class="flex h-8 min-w-[6rem] items-center justify-center rounded border bg-muted px-3 text-xs font-mono font-medium transition-colors hover:bg-muted/80 disabled:opacity-50"
-              onClick={() => startRecording(row.action)}
-            >
-              {row.keys.length > 0 ? formatShortcut(row.keys) : props.t("settings.shortcutsNone")}
-            </button>
-            <Show when={row.keys.length > 0}>
-              <button
-                type="button"
-                disabled={busy()}
-                aria-label={props.t("settings.shortcutsClear")}
-                title={props.t("settings.shortcutsClear")}
-                class="flex h-8 w-8 items-center justify-center rounded border bg-transparent text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
-                onClick={() => void saveBinding(row.action, [])}
-              >
-                ×
-              </button>
-            </Show>
-          </div>
-        }
-      >
-        <div
-          ref={recordingRef}
-          class="flex h-8 min-w-[6rem] items-center justify-center gap-2 rounded border border-primary bg-primary/5 px-3 text-xs font-mono font-medium text-primary animate-pulse outline-none"
-          tabindex={0}
-          onBlur={() => stopRecording()}
-          title={props.t("settings.shortcutsClearHint")}
-        >
-          {recordingKeys().length > 0
-            ? formatShortcut(recordingKeys())
-            : `${props.t("settings.shortcutsPressKeys")} · ${props.t("settings.shortcutsClearHint")}`}
-        </div>
-      </Show>
+      <HotkeyRecorder
+        keys={row.keys}
+        busy={busy()}
+        conflictWarning={conflictWarning(row)}
+        noneLabel={props.t("settings.shortcutsNone")}
+        pressKeysLabel={props.t("settings.shortcutsPressKeys")}
+        clearHint={props.t("settings.shortcutsClearHint")}
+        clearLabel={props.t("settings.shortcutsClear")}
+        onSave={(keys) => void saveBinding(row.action, keys)}
+        onRecordingChange={(rec) => shortcuts.setRecording(rec)}
+      />
     </div>
   );
 
@@ -343,6 +249,12 @@ export const ShortcutsSettingsTab: Component<ShortcutsSettingsTabProps> = (props
           <For each={hotkeyRows()}>{(row) => renderRow(row)}</For>
         </div>
       </section>
+      <Show when={Object.keys(conflicts()).length > 0}>
+        <p class="flex items-start gap-1.5 rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-[11px] text-warning">
+          <span class="iconify mdi--alert-outline size-3.5 shrink-0 mt-px" aria-hidden="true" />
+          {props.t("settings.shortcutsConflictHint")}
+        </p>
+      </Show>
     </div>
   );
 };

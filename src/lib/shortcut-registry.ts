@@ -25,7 +25,9 @@ export type ShortcutAction =
   | "file:close-tab"
   | "file:find"
   | "file:goto-line"
-  | "file:format";
+  | "file:format"
+  | "share:pause-toggle"
+  | "share:release";
 
 export const SHORTCUT_SETTING_KEY = "shortcut_registry_v1";
 
@@ -55,6 +57,8 @@ export const DEFAULT_SHORTCUTS: Record<ShortcutAction, string[]> = {
   "file:find": ["Control", "f"],
   "file:goto-line": ["Control", "g"],
   "file:format": ["Shift", "Alt", "f"],
+  "share:pause-toggle": ["Control", "Alt", "p"],
+  "share:release": [],
 };
 
 export const SHORTCUT_ACTION_LABEL_KEYS: Record<ShortcutAction, string> = {
@@ -83,10 +87,17 @@ export const SHORTCUT_ACTION_LABEL_KEYS: Record<ShortcutAction, string> = {
   "file:find": "settings.shortcutsLabelFileFind",
   "file:goto-line": "settings.shortcutsLabelFileGotoLine",
   "file:format": "settings.shortcutsLabelFileFormat",
+  "share:pause-toggle": "settings.shortcutsLabelSharePause",
+  "share:release": "settings.shortcutsLabelShareRelease",
 };
 
 export function isGlobalHotkeyAction(action: string): boolean {
-  return action === "screenshot:capture" || action === "clipboard-history:open";
+  return (
+    action === "screenshot:capture" ||
+    action === "clipboard-history:open" ||
+    action === "share:pause-toggle" ||
+    action === "share:release"
+  );
 }
 
 export function isAppShortcutAction(action: string): boolean {
@@ -132,4 +143,69 @@ export function formatShortcut(keys: string[]): string {
 
 export function isMacPlatform(): boolean {
   return navigator.platform.toLowerCase().includes("mac");
+}
+
+/** Canonical form for conflict comparison (`Ctrl+P` == `ctrl+p`). */
+export function normalizeShortcut(keys: string[]): string {
+  return keys.map((k) => k.toLowerCase()).join("+");
+}
+
+/**
+ * Normalize one `KeyboardEvent.key` value to the registry's stored form
+ * (shared by the shortcuts tab and the share pause/release recorders).
+ */
+export function normalizeHotkeyKey(key: string): string {
+  const lower = key.toLowerCase();
+  if (lower === "control") return "Control";
+  if (lower === "alt") return "Alt";
+  if (lower === "shift") return "Shift";
+  if (lower === "meta") return "Meta";
+  if (key.length === 1) return key.toLowerCase();
+  const specialMap: Record<string, string> = {
+    escape: "Escape",
+    enter: "Enter",
+    tab: "Tab",
+    backspace: "Backspace",
+    delete: "Delete",
+    arrowup: "ArrowUp",
+    arrowdown: "ArrowDown",
+    arrowleft: "ArrowLeft",
+    arrowright: "ArrowRight",
+    space: " ",
+    pageup: "PageUp",
+    pagedown: "PageDown",
+    home: "Home",
+    end: "End",
+    insert: "Insert",
+    capslock: "CapsLock",
+    numlock: "NumLock",
+    scrolllock: "ScrollLock",
+    pause: "Pause",
+    printscreen: "PrintScreen",
+    contextmenu: "ContextMenu",
+  };
+  return specialMap[lower] ?? key.charAt(0).toUpperCase() + key.slice(1).toLowerCase();
+}
+
+/**
+ * Actions whose non-empty binding collides with another action's binding.
+ * Returns `action -> conflicting actions` (empty object when clean).
+ */
+export function findShortcutConflicts(registry: Record<string, string[]>): Record<string, string[]> {
+  const byKeys = new Map<string, string[]>();
+  for (const [action, keys] of Object.entries(registry)) {
+    if (keys.length === 0) continue;
+    const norm = normalizeShortcut(keys);
+    const list = byKeys.get(norm);
+    if (list) list.push(action);
+    else byKeys.set(norm, [action]);
+  }
+  const out: Record<string, string[]> = {};
+  for (const actions of byKeys.values()) {
+    if (actions.length < 2) continue;
+    for (const action of actions) {
+      out[action] = actions.filter((a) => a !== action);
+    }
+  }
+  return out;
 }

@@ -38,6 +38,8 @@ import AnnotationEditor from "~/features/screenshot/components/AnnotationEditor"
 import SourceSelector from "~/features/screenshot/components/SourceSelector";
 import { PluginUiBridge } from "~/components/PluginUiBridge";
 import { PluginUiExtensions } from "~/features/plugin-ui/bridge/PluginUiExtensions";
+import { SharePairingHost } from "~/features/share/components/SharePairingHost";
+import { ShareHotkeyListener } from "~/features/share/components/ShareHotkeyListener";
 
 function App() {
   const { t, setLocale } = useI18n();
@@ -333,6 +335,8 @@ function App() {
         onOpenPluginPage={(pluginId, pageId) => routing.openPluginPage(pluginId, pageId)}
       />
       <PluginUiExtensions />
+      <SharePairingHost t={tBridge} />
+      <ShareHotkeyListener />
       <SidebarProvider
         class="relative h-svh overflow-hidden"
         style={{ "--titlebar-height": data.showTabs() ? "4.5rem" : "2.25rem" }}

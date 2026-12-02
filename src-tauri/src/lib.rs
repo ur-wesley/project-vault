@@ -29,6 +29,7 @@ pub mod project_move;
 mod screenshot_overlay;
 pub mod setup;
 pub mod search;
+pub mod share;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod shells;
 mod spawn;
@@ -174,16 +175,45 @@ pub fn run() {
         .manage(crate::spawn::ProjectIdeSessions::default())
         .manage(crate::spawn::TaskMonitors::default())
         .manage(crate::tunnel::TunnelState::default())
+        .manage(crate::share::ShareState::default())
         .manage(std::sync::Arc::new(crate::clipboard_history::ClipboardWatcherState::new()))
         .manage(crate::mcp::McpServerState::default())
         .setup(|app| {
+            // 0. Early file log: release hides the console
+            // (`windows_subsystem`), so this file is the only trace left
+            // by a fresh-PC silent exit. Best effort, never panics.
+            let log_path = crate::setup::startup_log::init(app.handle());
+            let log = |line: &str| crate::setup::startup_log::append(&log_path, line);
+            log("setup start");
+
+            // 1. Ensure the app data dir exists before store / sql /
+            // window-state touch it (missing dir = failed setup = silent
+            // exit on a fresh profile).
+            match app.path().app_data_dir() {
+                Ok(dir) => match std::fs::create_dir_all(&dir) {
+                    Ok(()) => log(&format!("app-data ok {}", dir.display())),
+                    Err(e) => log(&format!(
+                        "app-data create_dir_all FAILED {}: {e}",
+                        dir.display()
+                    )),
+                },
+                Err(e) => log(&format!("app-data resolve FAILED: {e}")),
+            }
+
             #[cfg(windows)]
-            if let Err(e) = crate::notifications::register_windows_notifications(app.handle()) {
-                eprintln!("[notifications] Windows registration failed: {e}");
+            match crate::notifications::register_windows_notifications(app.handle()) {
+                Ok(()) => log("notifications registered"),
+                Err(e) => {
+                    // Non-fatal by design: toast registration must never
+                    // abort startup on a locked-down machine.
+                    eprintln!("[notifications] Windows registration failed: {e}");
+                    log(&format!("notifications skipped: {e}"));
+                }
             }
 
             let p_dir = crate::plugins::paths::plugins_dir(app.handle());
             crate::setup::plugins::bootstrap_plugin_dir(app.handle());
+            log("plugins bootstrapped");
             crate::setup::plugins::spawn_plugin_watcher(app.handle().clone(), p_dir);
 
             use tauri_plugin_cli::CliExt;
@@ -192,16 +222,26 @@ pub fn run() {
                 tauri::async_runtime::block_on(async {
                     if let Ok(pool) = db::sqlite_pool(&*db_instances).await {
                         let _ = crate::issues::cli::handle_cli_matches(matches, pool).await;
+                    } else {
+                        log("cli: db not ready, skipping cli matches");
                     }
                 });
+            } else {
+                log("cli: no matches");
             }
 
             let handle = app.handle().clone();
+            log("orphan recovery start");
             tauri::async_runtime::block_on(async {
                 crate::setup::orphans::recover_orphans(&handle).await;
             });
+            log("orphan recovery done");
 
-            crate::setup::watchers::start_watchers(app, &handle)?;
+            // Watchers are non-fatal: a broken file watcher logs and the
+            // app continues without it (see setup::watchers).
+            crate::setup::watchers::start_watchers(app, &handle);
+            log("watchers started");
+            log("setup ok");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -386,6 +426,45 @@ pub fn run() {
             tunnel::commands::enable_tunnel,
             tunnel::commands::disable_tunnel,
             tunnel::commands::get_tunnel_status,
+            share::commands::share_get_status,
+            share::commands::share_set_enabled,
+            share::commands::share_set_mode,
+            share::commands::share_set_device_name,
+            share::commands::share_set_port,
+            share::commands::share_get_fingerprint,
+            share::commands::share_get_permissions,
+            share::commands::share_discover_peers,
+            share::commands::share_add_manual_peer,
+            share::commands::share_pairing_start,
+            share::commands::share_pairing_codes,
+            share::commands::share_pairing_status,
+            share::commands::share_pairing_pick,
+            share::commands::share_pairing_cancel,
+            share::commands::share_list_trusted,
+            share::commands::share_unpair,
+            share::commands::share_get_conditions,
+            share::commands::share_set_conditions,
+            share::commands::share_set_layout,
+            share::commands::share_set_peer_flags,
+            share::commands::share_set_peer_address,
+            share::commands::share_send_input,
+            share::commands::share_set_active_peer,
+            share::commands::share_release_control,
+            share::commands::share_forward_test,
+            share::commands::share_get_fullscreen_state,
+            share::commands::share_set_paused,
+            share::commands::share_toggle_pause,
+            share::commands::share_get_clipboard,
+            share::commands::share_set_clipboard_enabled,
+            share::commands::share_push_clipboard,
+            share::commands::share_get_audio_config,
+            share::commands::share_set_audio_config,
+            share::commands::share_list_audio_devices,
+            share::commands::share_get_audio_state,
+            share::commands::share_push_audio_batch,
+            share::commands::share_start_audio_stream,
+            share::commands::share_stop_audio_stream,
+            share::commands::share_test_audio_output,
             lua::ui::resolve_plugin_ui,
             lua::ui::set_active_project,
             plugins::repo::list_plugin_commands,
